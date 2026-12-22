@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { api, errorText, type Category, type Entry, type EntryKind, type TimeFormat } from './api'
+import { suggestCategory } from './activityCategory'
 import DateTimeFields from './DateTimeFields'
 import { dateTimeInput, dateTimeInputChanged, timestampFromInput } from './time'
-import { CategoryOptions, ErrorNotice, Modal } from './ui'
+import { ActivityCategorySelect, ErrorNotice, Modal } from './ui'
 
 interface Props {
   date: string
@@ -23,7 +24,9 @@ export default function EntryEditor({ date, entry, categories, format, detectRef
   const [kind, setKind] = useState<EntryKind>(entry?.kind ?? 'activity')
   const isBreak = kind === 'break'
   const [description, setDescription] = useState(entry?.description ?? '')
-  const [categoryId, setCategoryId] = useState(entry?.categoryId ?? null)
+  const [selectedCategory, setSelectedCategory] = useState(entry?.categoryId)
+  const automaticCategory = entry || isBreak ? undefined : suggestCategory(description, categories)
+  const categoryId = selectedCategory === undefined ? automaticCategory?.id ?? null : selectedCategory
   const [activityAt, setActivityAt] = useState(originalTime)
   const [prefix, setPrefix] = useState(entry?.reference?.prefix ?? '')
   const [number, setNumber] = useState(entry?.reference?.number ?? '')
@@ -74,10 +77,8 @@ export default function EntryEditor({ date, entry, categories, format, detectRef
             </select>
           </label>
           {!isBreak && <label className="field">Category
-            <select value={categoryId ?? ''} onChange={event => setCategoryId(event.target.value ? Number(event.target.value) : null)}>
-              <option value="">No category</option>
-              <CategoryOptions categories={categories} retained={entry?.categoryId} />
-            </select>
+            <ActivityCategorySelect categories={categories} value={selectedCategory}
+              automaticCategory={automaticCategory} retained={entry?.categoryId} onChange={setSelectedCategory} />
           </label>}
         </div>
         <label className="field">{isBreak ? 'Break note (optional)' : 'Activity'}

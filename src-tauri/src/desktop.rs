@@ -119,6 +119,7 @@ pub enum CaptureMode {
     #[default]
     Quick,
     Task,
+    Switch,
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -126,6 +127,7 @@ pub enum CaptureMode {
 pub struct CaptureContext {
     pub generation: u64,
     pub mode: CaptureMode,
+    pub switch_task_id: Option<i64>,
 }
 
 pub fn show_capture(app: &AppHandle) {
@@ -133,6 +135,14 @@ pub fn show_capture(app: &AppHandle) {
 }
 
 pub fn show_capture_mode(app: &AppHandle, mode: CaptureMode) {
+    reveal_capture(app, mode, None);
+}
+
+pub fn show_switch_capture(app: &AppHandle, task_id: i64) {
+    reveal_capture(app, CaptureMode::Switch, Some(task_id));
+}
+
+fn reveal_capture(app: &AppHandle, mode: CaptureMode, switch_task_id: Option<i64>) {
     if let (Some(window), Some(desktop)) = (
         app.get_webview_window("capture"),
         app.try_state::<Desktop>(),
@@ -142,11 +152,13 @@ pub fn show_capture_mode(app: &AppHandle, mode: CaptureMode) {
         };
         capture.generation += 1;
         capture.mode = mode;
+        capture.switch_task_id = switch_task_id;
         let context = *capture;
         drop(capture);
         let title = match mode {
             CaptureMode::Quick => "Quick Capture · WorkLog",
             CaptureMode::Task => "Start task · WorkLog",
+            CaptureMode::Switch => "Switch task · WorkLog",
         };
         let _ = window.set_title(title);
         reveal(&window);

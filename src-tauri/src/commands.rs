@@ -5,7 +5,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use worklog_core::{
     Category, CategoryInput, Entry, EntryInput, EntryQuery, Review, ReviewAction, Settings,
-    TrackingAction, TrackingState, WorkSession, WorkdaySummary,
+    SwitchTaskSelection, TrackingAction, TrackingState, WorkSession, WorkdaySummary,
 };
 
 use crate::{
@@ -78,6 +78,7 @@ pub fn open_capture(
     app: AppHandle,
     mode: Option<CaptureMode>,
     generation: Option<u64>,
+    switch_task_id: Option<i64>,
 ) -> Reply<()> {
     if let Some(generation) = generation {
         let Some(window) = app.get_webview_window("capture") else {
@@ -89,7 +90,10 @@ pub fn open_capture(
             return Ok(());
         }
     }
-    desktop::show_capture_mode(&app, mode.unwrap_or_default());
+    match (mode.unwrap_or_default(), switch_task_id) {
+        (CaptureMode::Switch, Some(id)) => desktop::show_switch_capture(&app, id),
+        (mode, _) => desktop::show_capture_mode(&app, mode),
+    }
     Ok(())
 }
 
@@ -120,6 +124,9 @@ pub async fn start_task(
     category_id: Option<i64>,
     capture_key: String,
     started_at: Option<i64>,
+    switch_tasks: Option<Vec<SwitchTaskSelection>>,
+    reference: Option<worklog_core::Reference>,
+    auto_reference: Option<bool>,
 ) -> Reply<Entry> {
     let entry = {
         let mut db = desktop.db()?;
@@ -130,10 +137,14 @@ pub async fn start_task(
             end_at: None,
             update_end: false,
             kind: Default::default(),
-            reference: None,
-            auto_reference: true,
+            reference,
+            auto_reference: auto_reference.unwrap_or(true),
         };
-        db.start_task(input, &capture_key).map_err(message)?
+        match switch_tasks {
+            Some(tasks) => db.switch_task(input, &capture_key, &tasks),
+            None => db.start_task(input, &capture_key),
+        }
+        .map_err(message)?
     };
     changed(&app);
     Ok(entry)

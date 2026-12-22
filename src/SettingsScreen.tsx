@@ -156,6 +156,13 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
           <SettingRow title="Hourly task check" detail="Ask whether you’re still working on each task after an hour. Keep working to check again in an hour, or switch to your next task.">
             <Toggle label="Hourly task check" checked={settings.taskChecksEnabled} onChange={value => update('taskChecksEnabled', value)} />
           </SettingRow>
+          <SettingRow title="Lunch reminder" detail="Get a reminder to take a break during an open workday.">
+            <Toggle label="Lunch reminder" checked={settings.lunchReminderEnabled} onChange={value => update('lunchReminderEnabled', value)} />
+          </SettingRow>
+          <SettingRow title="Lunch reminder time">
+            <input type="time" required aria-label="Lunch reminder time" value={settings.lunchReminderTime}
+              onChange={event => update('lunchReminderTime', event.target.value)} />
+          </SettingRow>
           <SettingRow title="Daily review reminder" detail="Show a desktop notification when your day is ready to review.">
             <Toggle label="Daily review reminder" checked={settings.remindersEnabled} onChange={value => update('remindersEnabled', value)} />
           </SettingRow>

@@ -9,7 +9,7 @@ use rusqlite::{
 use crate::{
     day_bounds, detect_reference, invalid, local_date, parse_date, Category, CategoryInput, Entry,
     EntryInput, EntryKind, EntryQuery, Reference, Result, Review, ReviewAction, ReviewStatus,
-    Settings,
+    Settings, SwitchTaskSelection,
 };
 
 pub(crate) const APPLICATION_ID: i64 = 0x574C4F47;
@@ -199,11 +199,23 @@ impl Store {
         input: EntryInput,
         capture_key: Option<&str>,
     ) -> Result<Entry> {
-        self.write_entry(id, input, capture_key, false)
+        self.write_entry(id, input, capture_key, None)
     }
 
     pub fn start_task(&mut self, input: EntryInput, capture_key: &str) -> Result<Entry> {
-        self.write_entry(None, input, Some(capture_key), true)
+        self.write_entry(None, input, Some(capture_key), Some(&[]))
+    }
+
+    pub fn switch_task(
+        &mut self,
+        input: EntryInput,
+        capture_key: &str,
+        tasks: &[SwitchTaskSelection],
+    ) -> Result<Entry> {
+        if tasks.is_empty() {
+            return Err(invalid("Select at least one running task to end."));
+        }
+        self.write_entry(None, input, Some(capture_key), Some(tasks))
     }
 
     pub fn recent_tasks(&self, now: i64) -> Result<Vec<Entry>> {
@@ -269,7 +281,7 @@ impl Store {
         id: Option<i64>,
         mut input: EntryInput,
         capture_key: Option<&str>,
-        start_task: bool,
+        task_start: Option<&[SwitchTaskSelection]>,
     ) -> Result<Entry> {
         let tx = self
             .conn
@@ -330,7 +342,7 @@ impl Store {
                 return Err(invalid("The end time must be at or after the start time."));
             }
         }
-        let is_running = start_task
+        let is_running = task_start.is_some()
             || (end_at.is_none() && previous.as_ref().is_some_and(|entry| entry.is_running));
         if is_running && (activity_at > now || end_at.is_some()) {
             return Err(invalid(
@@ -361,7 +373,10 @@ impl Store {
             }
             previous.id
         } else {
-            if start_task {
+            if let Some(tasks) = task_start {
+                if !tasks.is_empty() {
+                    crate::tracking::finish_tasks_for_switch(&tx, tasks, activity_at, now)?;
+                }
                 crate::tracking::prepare_task_tracking(&tx, activity_at, now)?;
             }
             tx.execute(

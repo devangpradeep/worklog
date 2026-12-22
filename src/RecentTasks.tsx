@@ -1,4 +1,4 @@
-import { Play, TriangleAlert } from 'lucide-react'
+import { ArrowRight, Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, errorText, type Category, type Entry, type TimeFormat } from './api'
 import { formatRelativeTime, localDay } from './time'
@@ -11,10 +11,11 @@ interface Props {
   disabled: boolean
   runningCount: number
   onBreak: boolean
-  onStart: (task: Entry) => void
+  prefill: boolean
+  onChoose: (task: Entry) => void
 }
 
-export default function RecentTasks({ categories, format, revision, disabled, runningCount, onBreak, onStart }: Props) {
+export default function RecentTasks({ categories, format, revision, disabled, runningCount, onBreak, prefill, onChoose }: Props) {
   const [tasks, setTasks] = useState<Entry[]>()
   const [error, setError] = useState('')
 
@@ -30,9 +31,10 @@ export default function RecentTasks({ categories, format, revision, disabled, ru
     return () => { active = false }
   }, [revision])
 
-  const notice = runningCount > 1 ? 'Two tasks are running. Stop one to start another.'
+  const notice = prefill ? '' : runningCount > 1 ? 'Two tasks are running. Stop one to start another.'
     : runningCount === 1 ? 'Your current task will keep running.'
     : onBreak ? 'Starting a task will end your break.' : ''
+  const ActionIcon = prefill ? ArrowRight : Play
 
   if (error) return <ErrorNotice>{error}</ErrorNotice>
   if (!tasks) return <p className="muted" role="status">Loading recent tasks…</p>
@@ -46,12 +48,12 @@ export default function RecentTasks({ categories, format, revision, disabled, ru
         const time = formatRelativeTime(task.endAt ?? task.activityAt, localDay(), format)
         const reference = task.reference && `${task.reference.prefix} ${task.reference.number}`
         return <li key={task.id}>
-          <button className="recent-task" type="button" disabled={disabled || runningCount > 1} onClick={() => onStart(task)}>
+          <button className="recent-task" type="button" disabled={disabled || (!prefill && runningCount > 1)} onClick={() => onChoose(task)}>
             <span className="recent-task-details">
               <strong title={task.description}>{task.description}</strong>
               <small>{[category?.name, reference, time].filter(Boolean).join(' · ')}</small>
             </span>
-            <span className="recent-task-action"><Play size={14} aria-hidden="true" /> Start again</span>
+            <span className="recent-task-action"><ActionIcon size={14} aria-hidden="true" /> {prefill ? 'Use task' : 'Start again'}</span>
           </button>
         </li>
       })}

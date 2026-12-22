@@ -8,9 +8,10 @@ interface Props {
   disabled: boolean
   onAction: (action: TrackingAction) => void
   onStartTask?: () => void
+  onSwitchTask: (id: number) => void
 }
 
-export default function CaptureTracking({ tracking, summary, format, disabled, onAction, onStartTask }: Props) {
+export default function CaptureTracking({ tracking, summary, format, disabled, onAction, onStartTask, onSwitchTask }: Props) {
   const { session, tasks, activeBreak } = tracking
   const today = localDay()
   const time = (timestamp: number) => formatRelativeTime(timestamp, today, format)
@@ -36,15 +37,17 @@ export default function CaptureTracking({ tracking, summary, format, disabled, o
           onAction({ kind: 'endBreak', id: activeBreak.id })
         }>End break</button>
       </div>}
-      {tasks.map(task => <div className="capture-tracking-row" key={task.id}>
+      {tasks.map(task => <div className="capture-tracking-row capture-running-task" key={task.id}>
         <div className="capture-tracking-status">
           <h2>
             <span className="tracking-dot" data-state="activity" aria-hidden="true" />
-            <span title={task.description}>{task.description}</span>
+            <span>{task.description}</span>
           </h2>
           <p>Running since {time(task.activityAt)}</p>
         </div>
         <div className="capture-tracking-actions">
+          <button type="button" className="button secondary" disabled={disabled}
+            aria-label={'Switch task: ' + task.description} onClick={() => onSwitchTask(task.id)}>Switch task</button>
           <button type="button" className="button secondary" disabled={disabled} aria-label={'Stop task: ' + task.description} onClick={() =>
             onAction({ kind: 'stopTask', id: task.id })
           }>Stop task</button>

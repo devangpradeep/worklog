@@ -18,6 +18,8 @@ pub struct Settings {
     pub reminders_enabled: bool,
     pub task_reminders_enabled: bool,
     pub task_checks_enabled: bool,
+    pub lunch_reminder_enabled: bool,
+    pub lunch_reminder_time: String,
     pub reminder_time: String,
     pub working_days: Vec<u32>,
     pub snooze_minutes: u32,
@@ -40,6 +42,8 @@ impl Default for Settings {
             reminders_enabled: false,
             task_reminders_enabled: true,
             task_checks_enabled: true,
+            lunch_reminder_enabled: true,
+            lunch_reminder_time: "13:00".into(),
             reminder_time: "17:30".into(),
             working_days: vec![1, 2, 3, 4, 5],
             snooze_minutes: 15,
@@ -56,6 +60,11 @@ impl Settings {
             || NaiveTime::parse_from_str(&self.reminder_time, "%H:%M").is_err()
         {
             return Err(invalid("Enter a valid reminder time."));
+        }
+        if self.lunch_reminder_time.len() != 5
+            || NaiveTime::parse_from_str(&self.lunch_reminder_time, "%H:%M").is_err()
+        {
+            return Err(invalid("Enter a valid lunch reminder time."));
         }
         if self.working_days.iter().any(|day| !(1..=7).contains(day))
             || (self.reminders_enabled && self.working_days.is_empty())
@@ -259,6 +268,14 @@ pub enum TrackingAction {
     StartBreak,
     EndBreak { id: i64 },
     StopTask { id: i64 },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchTaskSelection {
+    pub id: i64,
+    pub activity_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Deserialize)]

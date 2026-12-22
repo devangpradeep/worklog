@@ -4,8 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, Transact
 use crate::{
     day_bounds, invalid, local_date,
     store::{flag_review, map_entry, ENTRY_COLUMNS},
-    Entry, EntryKind, Result, Store, TrackingAction, TrackingState, WorkSession, WorkdaySummary,
-    WorkdayTotals,
+    Entry, EntryKind, Result, Store, SwitchTaskSelection, TrackingAction, TrackingState, WorkSession,
+    WorkdaySummary, WorkdayTotals,
 };
 
 impl Store {
@@ -149,7 +149,7 @@ impl Store {
             TrackingAction::EndDay { id } => {
                 if let Some(session) = open_session(&tx)?.filter(|session| session.id == id) {
                     for entry in running_entries(&tx)? {
-                        finish_entry(&tx, &entry, now)?;
+                        finish_entry(&tx, &entry, now, now)?;
                     }
                     tx.execute(
                         "UPDATE work_sessions SET ended_at = MAX(?1, started_at) WHERE id = ?2",
@@ -158,27 +158,30 @@ impl Store {
                     flag_review(&tx, &local_date(session.started_at)?)?;
                 }
             }
-            TrackingAction::StartBreak => {
-                let active = running_entries(&tx)?;
-                if !active.iter().any(|entry| entry.kind == EntryKind::Break) {
-                    ensure_session(&tx, now)?;
-                    for entry in active {
-                        finish_entry(&tx, &entry, now)?;
-                    }
-                    tx.execute(
-                        "INSERT INTO work_entries (description, kind, activity_at, created_at, updated_at, is_running)
-                         VALUES ('Break', 'break', ?1, ?1, ?1, 1)",
-                        [now],
-                    )?;
-                    flag_review(&tx, &local_date(now)?)?;
-                }
-            }
+            TrackingAction::StartBreak => start_break(&tx, now)?,
             TrackingAction::EndBreak { id } => stop_if_running(&tx, id, EntryKind::Break, now)?,
             TrackingAction::StopTask { id } => stop_if_running(&tx, id, EntryKind::Activity, now)?,
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(crate) fn start_break(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    let active = running_entries(tx)?;
+    if active.iter().any(|entry| entry.kind == EntryKind::Break) {
+        return Ok(());
+    }
+    ensure_session(tx, now)?;
+    for entry in active {
+        finish_entry(tx, &entry, now, now)?;
+    }
+    tx.execute(
+        "INSERT INTO work_entries (description, kind, activity_at, created_at, updated_at, is_running)
+         VALUES ('Break', 'break', ?1, ?1, ?1, 1)",
+        [now],
+    )?;
+    flag_review(tx, &local_date(now)?)
 }
 
 fn merge_ranges(mut ranges: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
@@ -211,6 +214,40 @@ fn overlap_ms(work: &[(i64, i64)], breaks: &[(i64, i64)]) -> i64 {
         }
     }
     elapsed
+}
+
+pub(crate) fn finish_tasks_for_switch(
+    tx: &Transaction<'_>,
+    selections: &[SwitchTaskSelection],
+    switch_at: i64,
+    now: i64,
+) -> Result<()> {
+    let active = running_entries(tx)?;
+    let selected: Vec<_> = active
+        .iter()
+        .filter(|entry| {
+            entry.kind == EntryKind::Activity
+                && selections.iter().any(|selected| {
+                    selected.id == entry.id
+                        && selected.activity_at == entry.activity_at
+                        && selected.updated_at == entry.updated_at
+                })
+        })
+        .collect();
+    if selected.len() != selections.len() {
+        return Err(invalid(
+            "The selected tasks changed. Reopen Switch task and select the running tasks again.",
+        ));
+    }
+    if selected.iter().any(|entry| switch_at < entry.activity_at) {
+        return Err(invalid(
+            "Choose a switch time at or after the start of every selected task.",
+        ));
+    }
+    for entry in selected {
+        finish_entry(tx, entry, switch_at, now)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_task_tracking(tx: &Transaction<'_>, started_at: i64, now: i64) -> Result<()> {
@@ -248,7 +285,7 @@ pub(crate) fn prepare_task_tracking(tx: &Transaction<'_>, started_at: i64, now: 
         flag_review(tx, &local_date(started_at)?)?;
     }
     for entry in active.iter().filter(|entry| entry.kind == EntryKind::Break) {
-        finish_entry(tx, entry, started_at)?;
+        finish_entry(tx, entry, started_at, started_at)?;
     }
     Ok(())
 }
@@ -266,15 +303,15 @@ fn stop_if_running(tx: &Transaction<'_>, id: i64, kind: EntryKind, now: i64) -> 
         .into_iter()
         .find(|entry| entry.id == id && entry.kind == kind);
     if let Some(entry) = entry {
-        finish_entry(tx, &entry, now)?;
+        finish_entry(tx, &entry, now, now)?;
     }
     Ok(())
 }
 
-pub(crate) fn finish_entry(tx: &Transaction<'_>, entry: &Entry, now: i64) -> Result<()> {
+fn finish_entry(tx: &Transaction<'_>, entry: &Entry, ended_at: i64, updated_at: i64) -> Result<()> {
     tx.execute(
-        "UPDATE work_entries SET end_at = MAX(?1, activity_at), updated_at = ?1, is_running = 0 WHERE id = ?2",
-        params![now, entry.id],
+        "UPDATE work_entries SET end_at = MAX(?1, activity_at), updated_at = ?2, is_running = 0 WHERE id = ?3",
+        params![ended_at, updated_at, entry.id],
     )?;
     flag_review(tx, &local_date(entry.activity_at)?)
 }
