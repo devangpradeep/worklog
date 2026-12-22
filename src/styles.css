@@ -521,12 +521,17 @@ fieldset p.help { margin-top: 6px; }
 .capture-save { min-width: 85px; }
 .capture-options { margin-top: 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .capture-entry-options { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.capture-entry-options select { padding: 5px 7px; font-size: 12px; text-overflow: ellipsis; }
+.capture-entry-options select { min-width: 0; padding: 5px 7px; font-size: 12px; text-overflow: ellipsis; }
 .capture-hint { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .capture-hint > span { padding: 0 3px; }
-.capture-start-time { display: flex; align-items: center; gap: 9px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+.capture-start-time { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 10px; color: var(--muted); font-size: 12px; }
 .capture-start-time select { padding: 5px 7px; font-size: 12px; }
 .capture-start-time + .form-grid { margin-top: 9px; }
+.capture-switch { margin-top: 12px; }
+.capture-switch-task { display: flex; align-items: start; gap: 8px; padding: 5px 0; font-size: 13px; overflow-wrap: anywhere; }
+.capture-switch-task input { flex: none; padding: 0; margin-top: 3px; accent-color: var(--accent); }
+.capture-switch-task small, .capture-switch p { display: block; color: var(--muted); font-size: 12px; }
+.capture-switch p { margin-top: 5px; }
 .capture-task-notice { display: flex; align-items: center; gap: 7px; margin-top: 9px; padding: 6px 8px; border-radius: 6px; background: var(--amber-bg); color: var(--amber); font-size: 12px; }
 .recent-task-list { margin: 10px 0 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 9px; background: var(--subtle); }
 .recent-task-list li + li { border-top: 1px solid var(--line); }
@@ -545,7 +550,10 @@ fieldset p.help { margin-top: 6px; }
 .capture-tracking-actions { display: flex; flex-shrink: 0; gap: 6px; }
 .capture-tracking-status { min-width: 0; }
 .capture-tracking-status h2 { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; }
-.capture-tracking-status h2 span[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.capture-running-task { display: grid; gap: 6px; padding: 8px 0; }
+.capture-running-task h2 { align-items: start; overflow-wrap: anywhere; white-space: pre-wrap; }
+.capture-running-task .tracking-dot { margin-top: 6px; }
+.capture-running-task .capture-tracking-actions { flex-wrap: wrap; justify-content: end; }
 .capture-tracking-status p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .tracking-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 .tracking-dot[data-state="break"] { background: var(--amber); }

@@ -3,11 +3,14 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    day_bounds, store::read_review, Entry, EntryKind, Result, ReviewStatus, Settings, Store,
+    day_bounds,
+    store::{read_review, read_setting, read_settings, write_setting},
+    Entry, EntryKind, Result, ReviewStatus, Settings, Store,
 };
 
 const TASK_REMINDER_INTERVAL: i64 = 5 * 60_000;
 const TASK_CHECK_INTERVAL: i64 = 60 * 60_000;
+const LUNCH_REMINDER_WINDOW: i64 = 5 * 60_000;
 
 #[derive(Debug)]
 pub struct TaskCheckReminder {
@@ -42,6 +45,49 @@ struct TaskReminderDelivery {
     session_id: i64,
     idle_since: i64,
     sent_at: i64,
+}
+
+#[derive(Debug)]
+pub struct LunchReminder {
+    session_id: i64,
+    scheduled_at: i64,
+    pub expires_at: i64,
+    pub sound: bool,
+}
+
+fn scheduled_lunch(settings: &Settings, now: &DateTime<Local>) -> Option<i64> {
+    if !settings.lunch_reminder_enabled {
+        return None;
+    }
+    let time = NaiveTime::parse_from_str(&settings.lunch_reminder_time, "%H:%M").ok()?;
+    let scheduled_at = Local
+        .from_local_datetime(&now.date_naive().and_time(time))
+        .earliest()?
+        .timestamp_millis();
+    let elapsed = now.timestamp_millis() - scheduled_at;
+    (0..LUNCH_REMINDER_WINDOW).contains(&elapsed).then_some(scheduled_at)
+}
+
+fn lunch_workday(conn: &Connection, scheduled_at: i64, now: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM work_sessions WHERE ended_at IS NULL AND started_at <= ?2
+             AND NOT EXISTS (SELECT 1 FROM work_entries WHERE kind = 'break'
+                AND (is_running = 1 OR (activity_at <= ?2 AND end_at > ?1)))",
+            [scheduled_at, now],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn lunch_reminder_is_current(
+    conn: &Connection,
+    reminder: &LunchReminder,
+    now: &DateTime<Local>,
+) -> Result<bool> {
+    Ok(scheduled_lunch(&read_settings(conn)?, now) == Some(reminder.scheduled_at)
+        && lunch_workday(conn, reminder.scheduled_at, now.timestamp_millis())?
+            == Some(reminder.session_id))
 }
 
 fn idle_workday(conn: &Connection, now: i64) -> Result<Option<(i64, i64)>> {
@@ -101,6 +147,55 @@ pub fn reminder_due<Tz: TimeZone>(
 }
 
 impl Store {
+    pub fn claim_lunch_reminder(&mut self, now: DateTime<Local>) -> Result<Option<LunchReminder>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let settings = read_settings(&tx)?;
+        let Some(scheduled_at) = scheduled_lunch(&settings, &now) else {
+            return Ok(None);
+        };
+        let key = format!("lunch_reminder_delivery:{}", now.date_naive());
+        if read_setting::<bool>(&tx, &key)?.is_some() {
+            return Ok(None);
+        }
+        let Some(session_id) = lunch_workday(&tx, scheduled_at, now.timestamp_millis())? else {
+            return Ok(None);
+        };
+        write_setting(&tx, &key, &true)?;
+        tx.commit()?;
+        Ok(Some(LunchReminder {
+            session_id,
+            scheduled_at,
+            expires_at: scheduled_at + LUNCH_REMINDER_WINDOW,
+            sound: settings.notification_sound,
+        }))
+    }
+
+    pub fn lunch_reminder_is_current(
+        &self,
+        reminder: &LunchReminder,
+        now: DateTime<Local>,
+    ) -> Result<bool> {
+        lunch_reminder_is_current(&self.conn, reminder, &now)
+    }
+
+    pub fn take_lunch_break(
+        &mut self,
+        reminder: &LunchReminder,
+        now: DateTime<Local>,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !lunch_reminder_is_current(&tx, reminder, &now)? {
+            return Ok(false);
+        }
+        crate::tracking::start_break(&tx, now.timestamp_millis())?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn claim_task_checks(&mut self, now: i64) -> Result<Vec<TaskCheckReminder>> {
         let tx = self
             .conn
@@ -186,14 +281,10 @@ impl Store {
         let Some(delivery) = delivery else {
             return Ok(false);
         };
-        match action {
-            TaskCheckAction::KeepWorking => delivery.sent_at = now,
-            TaskCheckAction::SwitchTask => {
-                crate::tracking::finish_entry(&tx, &task, now)?;
-                deliveries.retain(|delivery| delivery.task_id != task.id);
-            }
+        if matches!(action, TaskCheckAction::KeepWorking) {
+            delivery.sent_at = now;
+            crate::store::write_setting(&tx, "task_check_deliveries", &deliveries)?;
         }
-        crate::store::write_setting(&tx, "task_check_deliveries", &deliveries)?;
         tx.commit()?;
         Ok(true)
     }

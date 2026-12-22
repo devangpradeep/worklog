@@ -33,6 +33,117 @@ fn all(search: &str) -> EntryQuery {
     }
 }
 
+fn lunch_time(day: u32, hour: u32, minute: u32) -> chrono::DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 7, day, hour, minute, 0)
+        .single()
+        .unwrap()
+}
+
+#[test]
+fn lunch_reminder_defaults_and_persists_its_time_toggle_and_daily_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("lunch.sqlite3");
+    let mut db = Store::open(&path).unwrap();
+    crate::store::write_setting(
+        &db.conn,
+        "preferences",
+        &serde_json::json!({"taskChecksEnabled": false}),
+    ).unwrap();
+    assert!(db.settings().unwrap().lunch_reminder_enabled);
+    assert_eq!(db.settings().unwrap().lunch_reminder_time, "13:00");
+
+    let task = db.start_task(
+        input("Before lunch", Some(lunch_time(15, 9, 0).timestamp_millis())),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(15, 12, 59)).unwrap().is_none());
+    let reminder = db.claim_lunch_reminder(lunch_time(15, 13, 0)).unwrap().unwrap();
+    assert!(db.lunch_reminder_is_current(&reminder, lunch_time(15, 13, 1)).unwrap());
+    assert!(db.entry(task.id).unwrap().is_running);
+    assert!(db.tracking_state().unwrap().active_break.is_none());
+    drop(db);
+
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(15, 13, 1)).unwrap().is_none());
+    let mut settings = db.settings().unwrap();
+    settings.lunch_reminder_time = "14:25".into();
+    db.save_settings(settings).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(15, 14, 25)).unwrap().is_none());
+    drop(db);
+
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(db.settings().unwrap().lunch_reminder_time, "14:25");
+    assert!(db.claim_lunch_reminder(lunch_time(16, 13, 0)).unwrap().is_none());
+    assert!(db.claim_lunch_reminder(lunch_time(16, 14, 25)).unwrap().is_some());
+    let mut settings = db.settings().unwrap();
+    settings.lunch_reminder_enabled = false;
+    db.save_settings(settings).unwrap();
+    drop(db);
+
+    let mut db = Store::open(&path).unwrap();
+    assert!(!db.settings().unwrap().lunch_reminder_enabled);
+    assert_eq!(db.settings().unwrap().lunch_reminder_time, "14:25");
+    assert!(db.claim_lunch_reminder(lunch_time(17, 14, 25)).unwrap().is_none());
+}
+
+#[test]
+fn lunch_reminder_skips_closed_days_breaks_and_late_checks() {
+    let mut db = database();
+    let due = lunch_time(15, 13, 0);
+    assert!(db.claim_lunch_reminder(due).unwrap().is_none());
+    db.conn.execute(
+        "INSERT INTO work_sessions (started_at) VALUES (?1)",
+        [lunch_time(15, 9, 0).timestamp_millis()],
+    ).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(15, 13, 5)).unwrap().is_none());
+    db.conn.execute(
+        "INSERT INTO work_entries (description, kind, activity_at, created_at, updated_at, is_running)
+         VALUES ('Break', 'break', ?1, ?1, ?1, 1)",
+        [lunch_time(15, 12, 55).timestamp_millis()],
+    ).unwrap();
+    assert!(db.claim_lunch_reminder(due).unwrap().is_none());
+    db.conn.execute(
+        "UPDATE work_entries SET is_running = 0, end_at = ?1 WHERE kind = 'break'",
+        [lunch_time(15, 13, 2).timestamp_millis()],
+    ).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(15, 13, 2)).unwrap().is_none());
+    db.conn.execute(
+        "UPDATE work_sessions SET ended_at = ?1",
+        [lunch_time(15, 17, 0).timestamp_millis()],
+    ).unwrap();
+    assert!(db.claim_lunch_reminder(lunch_time(16, 13, 0)).unwrap().is_none());
+}
+
+#[test]
+fn lunch_action_starts_a_break_at_click_time_and_rejects_stale_actions() {
+    let mut db = database();
+    let start = lunch_time(15, 12, 20).timestamp_millis();
+    let task = db.start_task(input("Task", Some(start)), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    let due = lunch_time(15, 13, 0);
+    let reminder = db.claim_lunch_reminder(due).unwrap().unwrap();
+    assert!(!db.take_lunch_break(&reminder, lunch_time(15, 13, 5)).unwrap());
+    assert!(db.entry(task.id).unwrap().is_running);
+    assert!(db.tracking_state().unwrap().active_break.is_none());
+
+    let clicked = lunch_time(15, 13, 1);
+    assert!(db.take_lunch_break(&reminder, clicked).unwrap());
+    let pause = db.tracking_state().unwrap().active_break.unwrap();
+    assert_eq!(pause.activity_at, clicked.timestamp_millis());
+    assert_eq!(db.entry(task.id).unwrap().end_at, Some(pause.activity_at));
+    assert!(!db.take_lunch_break(&reminder, lunch_time(15, 13, 2)).unwrap());
+    assert_eq!(db.tracking_state().unwrap().active_break.unwrap().id, pause.id);
+
+    let mut db = database();
+    db.start_task(input("Task", Some(start)), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    let reminder = db.claim_lunch_reminder(due).unwrap().unwrap();
+    let session = db.tracking_state().unwrap().session.unwrap();
+    db.track(crate::TrackingAction::EndDay { id: session.id }).unwrap();
+    assert!(!db.take_lunch_break(&reminder, clicked).unwrap());
+    assert!(db.tracking_state().unwrap().session.is_none());
+    assert!(db.tracking_state().unwrap().active_break.is_none());
+}
+
 #[test]
 fn creates_and_deduplicates_quick_capture_with_utc_timestamps() {
     let mut db = database();
@@ -220,13 +331,17 @@ fn hourly_checks_survive_restart_and_confirmation_defers_the_next_check() {
     assert!(db
         .answer_task_check(&retry, TaskCheckAction::SwitchTask, confirmed_at + hour + 2)
         .unwrap());
-    assert!(!db.entry(task.id).unwrap().is_running);
-    assert_eq!(
-        db.entry(task.id).unwrap().end_at,
-        Some(confirmed_at + hour + 2)
-    );
+    let still_running = db.entry(task.id).unwrap();
+    assert!(still_running.is_running);
+    assert_eq!(still_running.end_at, None);
+    let next = db
+        .claim_task_checks(confirmed_at + 2 * hour + 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(next.task.id, task.id);
     assert!(!db
-        .answer_task_check(&retry, TaskCheckAction::SwitchTask, confirmed_at + hour + 3)
+        .answer_task_check(&retry, TaskCheckAction::SwitchTask, confirmed_at + 2 * hour + 2)
         .unwrap());
     db.track(TrackingAction::StartBreak).unwrap();
     assert!(db
@@ -270,6 +385,7 @@ fn hourly_checks_handle_two_tasks_and_ignore_changed_or_disabled_timers() {
     assert!(db
         .answer_task_check(&check_first, TaskCheckAction::SwitchTask, now)
         .unwrap());
+    assert!(db.entry(first.id).unwrap().is_running);
     assert!(db.entry(second.id).unwrap().is_running);
     db.conn
         .execute(
@@ -281,8 +397,97 @@ fn hourly_checks_handle_two_tasks_and_ignore_changed_or_disabled_timers() {
         .answer_task_check(&check_second, TaskCheckAction::SwitchTask, now)
         .unwrap());
     assert!(db.entry(second.id).unwrap().is_running);
+    db.delete_entry(first.id).unwrap();
     db.delete_entry(second.id).unwrap();
     assert!(db.claim_task_checks(now + 2 * hour).unwrap().is_empty());
+}
+
+#[test]
+fn switching_one_or_both_tasks_uses_the_same_timestamp_and_preserves_other_timers() {
+    use crate::SwitchTaskSelection;
+
+    for switch_both in [false, true] {
+        let mut db = database();
+        let day = day_bounds("2026-07-15").unwrap().0;
+        let at = |hour: i64, minute: i64| day + (hour * 60 + minute) * 60_000;
+        let a = db
+            .start_task(input("A", Some(at(18, 30))), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .unwrap();
+        let b = db
+            .start_task(input("B", Some(at(18, 55))), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .unwrap();
+        let switch_at = if switch_both { at(19, 0) } else { at(18, 55) };
+        let selected = if switch_both { vec![&a, &b] } else { vec![&a] };
+        let tasks: Vec<_> = selected.into_iter()
+            .map(|entry| SwitchTaskSelection {
+                id: entry.id,
+                activity_at: entry.activity_at,
+                updated_at: entry.updated_at,
+            })
+            .collect();
+        let key = "cccccccccccccccccccccccccccccccc";
+        let c = db
+            .switch_task(input("NCR 2456 - C", Some(switch_at)), key, &tasks)
+            .unwrap();
+        assert!(c.is_running);
+        assert_eq!(c.activity_at, switch_at);
+        assert_eq!(c.reference.unwrap().number, "2456");
+        assert_eq!(db.entry(a.id).unwrap().end_at, Some(switch_at));
+        assert!(!db.entry(a.id).unwrap().is_running);
+        let other = db.entry(b.id).unwrap();
+        if switch_both {
+            assert_eq!(other.end_at, Some(switch_at));
+            assert!(!other.is_running);
+        } else {
+            assert_eq!(serde_json::to_value(other).unwrap(), serde_json::to_value(b).unwrap());
+        }
+        assert_eq!(db.switch_task(input("Retry", None), key, &tasks).unwrap().id, c.id);
+        assert_eq!(db.entries(all("")).unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn rejected_switches_leave_every_timer_unchanged() {
+    use crate::SwitchTaskSelection;
+
+    let mut db = database();
+    let now = Utc::now().timestamp_millis();
+    let minute = 60_000;
+    let a = db
+        .start_task(input("A", Some(now - 40 * minute)), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .unwrap();
+    let b = db
+        .start_task(input("B", Some(now - 15 * minute)), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        .unwrap();
+    let selections = [&a, &b].map(|task| SwitchTaskSelection {
+        id: task.id,
+        activity_at: task.activity_at,
+        updated_at: task.updated_at,
+    });
+    let stale = [selections[0], SwitchTaskSelection { updated_at: b.updated_at - 1, ..selections[1] }];
+    db.conn.execute_batch(
+        "CREATE TRIGGER reject_new_timer BEFORE INSERT ON work_entries
+         WHEN NEW.description = 'Database write failure'
+         BEGIN SELECT RAISE(ABORT, 'Test write failure'); END;",
+    ).unwrap();
+    let original = serde_json::to_value(db.entries(all("")).unwrap()).unwrap();
+    let key = "cccccccccccccccccccccccccccccccc";
+    for (description, start, selected, message) in [
+        ("Too early", now - 25 * minute, &selections[..], "start of every selected task"),
+        ("Future", now + minute, &selections[..], "current time"),
+        ("Stale", now, &stale[..], "selected tasks changed"),
+        ("No selection", now, &[][..], "Select at least one"),
+        ("Database write failure", now, &selections[..], "Test write failure"),
+    ] {
+        let error = db.switch_task(input(description, Some(start)), key, selected).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(serde_json::to_value(db.entries(all("")).unwrap()).unwrap(), original);
+    }
+
+    let started = db.switch_task(input("Now", None), key, &selections[..1]).unwrap();
+    assert!(started.activity_at >= now);
+    assert_eq!(db.entry(a.id).unwrap().end_at, Some(started.activity_at));
+    assert!(db.entry(b.id).unwrap().is_running);
 }
 
 #[test]

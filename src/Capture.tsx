@@ -1,9 +1,10 @@
 import { ArrowLeft, Check, CornerDownLeft, History, LayoutDashboard, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, errorText, type CaptureContext, type Entry, type TrackingAction } from './api'
+import { api, errorText, type CaptureContext, type Entry, type Reference, type TrackingAction } from './api'
+import { suggestCategory } from './activityCategory'
 import { useData, useNativeEvent, useToday, useWorkdaySummary } from './hooks'
-import { dateTimeInput, localDay, timestampFromInput, type DateTimeInput } from './time'
-import { Brand, CategoryOptions } from './ui'
+import { dateTimeInput, formatRelativeTime, localDay, timestampFromInput, type DateTimeInput } from './time'
+import { ActivityCategorySelect, Brand } from './ui'
 import CaptureTracking from './CaptureTracking'
 import RecentTasks from './RecentTasks'
 import DateTimeFields from './DateTimeFields'
@@ -11,9 +12,15 @@ import DateTimeFields from './DateTimeFields'
 interface Draft {
   description: string
   categoryId?: number | null
+  reference?: Reference | null
   key?: string
   start?: 'now' | '15m' | 'custom'
   startedAt?: DateTimeInput
+}
+
+interface SwitchSelection {
+  tasks: Entry[]
+  selectedIds: number[]
 }
 
 const storageKey = 'worklog.task.draft'
@@ -41,14 +48,18 @@ export default function Capture() {
   const [context, setContext] = useState<CaptureContext>()
   const latestContext = useRef<CaptureContext | undefined>(undefined)
   const taskMode = context?.mode === 'task'
+  const switchMode = context?.mode === 'switch'
+  const formMode = taskMode || switchMode
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
   const [changingTracking, setChangingTracking] = useState(false)
   const [showRecent, setShowRecent] = useState(false)
+  const [switchSelection, setSwitchSelection] = useState<SwitchSelection>()
   const controlsDisabled = !context || busy || saved || changingTracking
   const running = useRef(false)
   const restartRequest = useRef<{ sourceId: number; key: string } | null>(null)
+  const switchKey = useRef<string | undefined>(undefined)
   const recentBack = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -60,16 +71,22 @@ export default function Capture() {
   const taskCount = snapshot?.tracking.tasks.length ?? 0
   const taskLimit = taskMode && taskCount >= 2
   const showTaskNotice = taskMode && taskCount > 0 && !saved
-  const startLabel = taskCount === 1 ? 'Start second task' : 'Start task'
+  const selectedTasks = switchSelection?.tasks.filter(task => switchSelection.selectedIds.includes(task.id)) ?? []
+  const cannotSaveTask = taskLimit || (switchMode && selectedTasks.length === 0)
+  const startLabel = switchMode ? 'Switch task' : taskCount === 1 ? 'Start second task' : 'Start task'
 
-  const defaultCategory = snapshot?.captureCategory ?? null
-  const desiredCategory = draft.categoryId === undefined ? defaultCategory : draft.categoryId
-  const categoryId = snapshot?.categories.some(category => category.isActive && category.id === desiredCategory)
-    ? desiredCategory : null
+  const categories = snapshot?.categories ?? []
+  const automaticCategory = suggestCategory(draft.description, categories)
+  const fallbackCategoryId = categories.find(category => category.isActive && category.id === snapshot?.captureCategory)?.id ?? null
+  const selectedCategory = draft.categoryId === undefined
+    ? undefined
+    : categories.find(category => category.isActive && category.id === draft.categoryId)?.id ?? null
+  const categoryId = selectedCategory === undefined ? automaticCategory?.id ?? fallbackCategoryId : selectedCategory
   const settings = snapshot?.settings
   const startChoice = draft.start ?? 'now'
 
   function update(value: Draft) {
+    switchKey.current = undefined
     setDraft(value)
     try {
       if (value.description) {
@@ -90,6 +107,8 @@ export default function Capture() {
     setSaved(false)
     setError('')
     setShowRecent(false)
+    setSwitchSelection(undefined)
+    switchKey.current = undefined
     input.current?.focus()
   }
 
@@ -110,7 +129,26 @@ export default function Capture() {
     if (showRecent) recentBack.current?.focus()
   }, [showRecent])
 
+  useEffect(() => {
+    if (context?.mode !== 'switch' || !snapshot) return
+    const tasks = snapshot.tracking.tasks
+    const initialTasks = context.switchTaskId === null
+      ? (tasks.length === 1 ? tasks : [])
+      : tasks.filter(task => task.id === context.switchTaskId)
+    setSwitchSelection(current => current ?? { tasks, selectedIds: initialTasks.map(task => task.id) })
+  }, [context, snapshot])
+
+  function selectTaskToEnd(id: number, checked: boolean) {
+    setSwitchSelection(current => current && {
+      ...current,
+      selectedIds: checked ? [...current.selectedIds, id] : current.selectedIds.filter(selected => selected !== id),
+    })
+    switchKey.current = undefined
+    setError('')
+  }
+
   async function dismiss() {
+    if (switchMode && busy) return
     try {
       const { generation } = context ?? await api.captureContext()
       await api.hideCapture(generation)
@@ -147,14 +185,20 @@ export default function Capture() {
     })
   }
 
+  function prefillTask(task: Entry) {
+    update({ ...draft, description: task.description, categoryId: task.categoryId, reference: task.reference, key: undefined })
+    setShowRecent(false)
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!taskMode || !context || !settings || !draft.description.trim() || running.current || saved || changingTracking || taskLimit) return
+    if (!formMode || !context || !settings || !draft.description.trim() || running.current || saved || changingTracking || cannotSaveTask) return
     running.current = true
     setBusy(true)
     setError('')
-    const captureKey = draft.key ?? createKey()
-    update({ ...draft, categoryId, key: captureKey })
+    const captureKey = (switchMode ? switchKey.current : draft.key) ?? createKey()
+    if (switchMode) switchKey.current = captureKey
+    else update({ ...draft, key: captureKey })
     try {
       const { generation } = context
       let startedAt: number | null = null
@@ -162,7 +206,8 @@ export default function Capture() {
       if (startChoice === 'custom' && draft.startedAt) {
         startedAt = timestampFromInput(draft.startedAt, settings.timeFormat, 'start')
       }
-      await api.startTask(draft.description, categoryId, captureKey, startedAt)
+      const tasks = switchMode ? selectedTasks.map(({ id, activityAt, updatedAt }) => ({ id, activityAt, updatedAt })) : undefined
+      await api.startTask(draft.description, categoryId, captureKey, startedAt, tasks, draft.reference)
       update(emptyDraft)
       if (latestContext.current?.generation !== generation) return
       if (settings.showConfirmation) setSaved(true)
@@ -203,11 +248,11 @@ export default function Capture() {
         {showRecent
           ? <button type="button" className="icon-button" ref={recentBack} aria-label="Back to capture" onClick={() => setShowRecent(false)}><ArrowLeft size={16} /></button>
           : <Brand small />}
-        <h1>{showRecent ? 'Recent tasks' : taskMode ? 'Start task' : 'Quick Capture'}</h1>
+        <h1>{showRecent ? 'Recent tasks' : switchMode ? 'Switch task' : taskMode ? 'Start task' : 'Quick Capture'}</h1>
         <div className="capture-header-actions">
-          {taskMode && !showRecent && <button type="button" className="button capture-header-button" disabled={controlsDisabled}
-            onClick={() => void runControl(() => api.openCapture('quick'))}><ArrowLeft size={14} /> Back</button>}
-          {!taskMode && !showRecent && recentTasksButton}
+          {formMode && !showRecent && <button type="button" className="button capture-header-button" disabled={controlsDisabled}
+            onClick={() => void runControl(() => api.openCapture('quick'))}><ArrowLeft size={14} /> {switchMode ? 'Cancel' : 'Back'}</button>}
+          {!formMode && !showRecent && recentTasksButton}
           <button type="button" className="button capture-header-button" disabled={controlsDisabled}
             onClick={() => context && void runControl(() => api.openDashboard(context.generation))}>
             <LayoutDashboard size={14} aria-hidden="true" /> Open dashboard
@@ -215,36 +260,34 @@ export default function Capture() {
           <button type="button" className="icon-button" aria-label="Dismiss Quick Capture" title="Dismiss (Esc)" onClick={() => void dismiss()}><X size={17} /></button>
         </div>
       </header>
-      {showRecent && <RecentTasks key={today} categories={snapshot?.categories ?? []} format={settings?.timeFormat ?? '24h'}
-        revision={revision} disabled={controlsDisabled} runningCount={taskCount} onBreak={!!snapshot?.tracking.activeBreak} onStart={restartTask} />}
-      {taskMode && !showRecent && <form className="capture-form" onSubmit={submit}>
+      {showRecent && <RecentTasks key={today} categories={categories} format={settings?.timeFormat ?? '24h'}
+        revision={revision} disabled={controlsDisabled} runningCount={taskCount} onBreak={!!snapshot?.tracking.activeBreak}
+        prefill={switchMode} onChoose={switchMode ? prefillTask : restartTask} />}
+      {formMode && !showRecent && <form className="capture-form" onSubmit={submit}>
         <div className="flex items-stretch gap-2">
           <input
-            autoFocus ref={input} aria-label="Task" placeholder="What are you working on?"
+            autoFocus ref={input} aria-label="Task" placeholder={switchMode ? 'What are you switching to?' : 'What are you working on?'}
             aria-describedby={showTaskNotice ? 'capture-task-notice' : undefined}
             value={draft.description} readOnly={busy || saved} maxLength={4000}
             onChange={event => {
               setError('')
-              update({ ...draft, description: event.target.value, key: undefined })
+              update({ ...draft, description: event.target.value, reference: undefined, key: undefined })
             }}
           />
-          <button className="button primary capture-save" disabled={controlsDisabled || taskLimit || !settings || !draft.description.trim()}>
+          <button className="button primary capture-save" disabled={controlsDisabled || cannotSaveTask || !settings || !draft.description.trim()}>
             {saved ? <Check size={16} /> : <CornerDownLeft size={16} />}
-            {saved ? 'Started' : busy ? 'Starting…' : startLabel}
+            {saved ? (switchMode ? 'Switched' : 'Started') : busy ? (switchMode ? 'Switching…' : 'Starting…') : startLabel}
           </button>
         </div>
         <div className="capture-options">
           <div className="capture-entry-options">
-            <label htmlFor="capture-category" className="sr-only">Optional category</label>
-            <select id="capture-category" value={categoryId ?? ''} disabled={!snapshot || busy} onChange={event =>
-              update({ ...draft, categoryId: event.target.value ? Number(event.target.value) : null, key: undefined })
-            }>
-              <option value="">No category</option>
-              <CategoryOptions categories={snapshot?.categories ?? []} />
-            </select>
+            <label htmlFor="capture-category" className="sr-only">Category</label>
+            <ActivityCategorySelect id="capture-category" categories={categories} value={selectedCategory}
+              automaticCategory={automaticCategory} fallbackCategoryId={fallbackCategoryId} disabled={!snapshot || controlsDisabled}
+              onChange={categoryId => update({ ...draft, categoryId, key: undefined })} />
             {recentTasksButton}
           </div>
-          <span className="capture-hint"><kbd>Enter</kbd> to start <span aria-hidden="true">·</span> <kbd>Esc</kbd> to hide</span>
+          <span className="capture-hint"><kbd>Enter</kbd> to {switchMode ? 'switch' : 'start'} <span aria-hidden="true">·</span> <kbd>Esc</kbd> to hide</span>
         </div>
         <div className="capture-start-time">
           <label htmlFor="capture-start">Started</label>
@@ -257,25 +300,38 @@ export default function Capture() {
             <option value="15m">15 minutes ago</option>
             <option value="custom">Custom time…</option>
           </select>
+          {draft.reference && <span className="reference-tag">{draft.reference.prefix} {draft.reference.number}</span>}
         </div>
         {startChoice === 'custom' && draft.startedAt && <DateTimeFields label="Start"
           value={draft.startedAt} format={settings?.timeFormat ?? '24h'} onChange={startedAt => {
             update({ ...draft, startedAt, key: undefined })
             setError('')
           }} />}
+        {switchMode && switchSelection && (switchSelection.tasks.length > 0
+          ? <fieldset className="capture-switch" disabled={controlsDisabled}>
+            <legend>End at the new task’s start time</legend>
+            {switchSelection.tasks.map(task => <label key={task.id} className="capture-switch-task">
+              <input type="checkbox" checked={switchSelection.selectedIds.includes(task.id)}
+                onChange={event => selectTaskToEnd(task.id, event.target.checked)} />
+              <span>{task.description}<small>Started {formatRelativeTime(task.activityAt, today, settings?.timeFormat ?? '24h')}</small></span>
+            </label>)}
+            {switchSelection.tasks.length > 1 && <p>Unchecked tasks keep running.</p>}
+          </fieldset>
+          : <p className="capture-task-notice" role="status">No tasks are running. Go back to start a task.</p>)}
         {showTaskNotice && <p className="capture-task-notice" id="capture-task-notice" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
           {taskLimit ? 'Two tasks are running. Stop one to start another.' : 'Your current task will keep running.'}
         </p>}
-        {saved && <span className="sr-only" role="status">Task started</span>}
+        {saved && <span className="sr-only" role="status">{switchMode ? 'Task switched' : 'Task started'}</span>}
       </form>}
-      {!showRecent && snapshot && <CaptureTracking
+      {!switchMode && !showRecent && snapshot && <CaptureTracking
         tracking={snapshot.tracking}
         summary={workday?.summary}
         format={snapshot.settings.timeFormat}
         disabled={controlsDisabled}
         onAction={(action: TrackingAction) => void runControl(() => api.track(action))}
         onStartTask={taskMode ? undefined : () => void runControl(() => api.openCapture('task'))}
+        onSwitchTask={id => void runControl(() => api.openTaskSwitch(id))}
       />}
       {(error || dataError || workday?.error) && <div className="capture-error" role="alert">
         {error || dataError || workday?.error} {(dataError || workday?.error) && <button type="button" onClick={refresh}>Retry</button>}

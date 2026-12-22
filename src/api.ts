@@ -2,8 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 
 export type Theme = 'system' | 'light' | 'dark'
 export type TimeFormat = '12h' | '24h'
-export type CaptureMode = 'quick' | 'task'
-export type CaptureContext = { mode: CaptureMode; generation: number }
+export type CaptureMode = 'quick' | 'task' | 'switch'
+export type CaptureContext = { mode: CaptureMode; generation: number; switchTaskId: number | null }
 export type EntryKind = 'activity' | 'break'
 export type TrackingAction = { kind: 'startDay' | 'startBreak' } | { kind: 'endDay' | 'endBreak' | 'stopTask'; id: number }
 export type ReviewStatus = 'open' | 'reviewed' | 'needsReview'
@@ -20,6 +20,8 @@ export interface Settings {
   remindersEnabled: boolean
   taskRemindersEnabled: boolean
   taskChecksEnabled: boolean
+  lunchReminderEnabled: boolean
+  lunchReminderTime: string
   reminderTime: string
   workingDays: number[]
   snoozeMinutes: number
@@ -64,6 +66,8 @@ export interface Entry {
   createdAt: number
   updatedAt: number
 }
+
+export type SwitchTaskSelection = Pick<Entry, 'id' | 'activityAt' | 'updatedAt'>
 
 export interface EntryInput {
   description: string
@@ -116,10 +120,12 @@ export const api = {
   captureContext: () => invoke<CaptureContext>('capture_context'),
   hideCapture: (generation: number) => invoke<void>('hide_capture', { generation }),
   openCapture: (mode: CaptureMode = 'quick', generation?: number) => invoke<void>('open_capture', { mode, generation }),
+  openTaskSwitch: (switchTaskId: number) => invoke<void>('open_capture', { mode: 'switch', switchTaskId }),
   openDashboard: (generation: number) => invoke<void>('open_dashboard_from_capture', { generation }),
   takeRoute: () => invoke<DashboardRoute | null>('take_dashboard_route'),
-  startTask: (description: string, categoryId: number | null, captureKey: string, startedAt: number | null) =>
-    invoke<Entry>('start_task', { description, categoryId, captureKey, startedAt }),
+  startTask: (description: string, categoryId: number | null, captureKey: string, startedAt: number | null,
+    switchTasks?: SwitchTaskSelection[], reference?: Reference | null) =>
+    invoke<Entry>('start_task', { description, categoryId, captureKey, startedAt, switchTasks, reference, autoReference: reference === undefined }),
   recentTasks: () => invoke<Entry[]>('recent_tasks'),
   restartTask: (sourceId: number, captureKey: string) => invoke<Entry>('restart_task', { sourceId, captureKey }),
   track: (action: TrackingAction) => invoke<void>('track_work', { action }),

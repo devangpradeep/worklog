@@ -20,6 +20,34 @@ export function CategoryOptions({ categories, retained }: { categories: Category
   )
 }
 
+interface ActivityCategorySelectProps {
+  id?: string
+  categories: Category[]
+  value: number | null | undefined
+  automaticCategory?: Category | null
+  fallbackCategoryId?: number | null
+  retained?: number | null
+  disabled?: boolean
+  onChange: (value: number | null | undefined) => void
+}
+
+export function ActivityCategorySelect({
+  id, categories, value, automaticCategory, fallbackCategoryId, retained, disabled, onChange,
+}: ActivityCategorySelectProps) {
+  const selected = value === undefined ? (automaticCategory ? 'auto' : fallbackCategoryId) : value
+  return <select id={id} value={selected ?? ''} disabled={disabled}
+    onChange={event => {
+      const selected = event.target.value
+      onChange(selected === 'auto' ? undefined : selected ? Number(selected) : null)
+    }}>
+    {automaticCategory !== undefined && <option value="auto">
+      {automaticCategory ? `${automaticCategory.name} (auto)` : 'Automatic'}
+    </option>}
+    <option value="">No category</option>
+    <CategoryOptions categories={categories} retained={retained} />
+  </select>
+}
+
 export function Modal({ title, onDismiss, children }: { title: string; onDismiss: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
