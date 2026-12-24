@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "worklog"
-version = "0.2.22"
+version = "0.2.23"
 description = "A local work journal for Ubuntu"
 edition = "2021"
 rust-version = "1.90"
@@ -14,16 +14,21 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 chrono = "0.4"
-gtk = "0.18"
-notify-rust = "4"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["sync", "time"] }
 worklog-core = { path = "core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+notify-rust = "4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

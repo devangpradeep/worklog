@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+#[cfg(target_os = "linux")]
 use gtk::prelude::{GtkWindowExt, WidgetExt};
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -179,6 +180,7 @@ pub fn show_dashboard(app: &AppHandle, route: DashboardRoute) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn reveal(window: &WebviewWindow) {
     let handle = window.clone();
     if let Err(error) = window.run_on_main_thread(move || match handle.gtk_window() {
@@ -194,6 +196,16 @@ fn reveal(window: &WebviewWindow) {
     }
 }
 
+#[cfg(windows)]
+fn reveal(window: &WebviewWindow) {
+    let result = window.show()
+        .and_then(|_| window.unminimize())
+        .and_then(|_| window.set_focus());
+    if let Err(error) = result {
+        eprintln!("WorkLog could not activate {}: {error}", window.label());
+    }
+}
+
 pub fn apply_theme(app: &AppHandle, theme: Theme) {
     app.set_theme(match theme {
         Theme::System => None,
@@ -202,12 +214,18 @@ pub fn apply_theme(app: &AppHandle, theme: Theme) {
     });
 }
 
-pub fn x11_shortcuts() -> bool {
+#[cfg(target_os = "linux")]
+pub fn supports_global_shortcut() -> bool {
     match std::env::var("XDG_SESSION_TYPE").as_deref() {
         Ok("wayland") => false,
         Ok("x11") => true,
         _ => std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some(),
     }
+}
+
+#[cfg(windows)]
+pub fn supports_global_shortcut() -> bool {
+    true
 }
 
 pub fn apply_shortcut(app: &AppHandle, value: &str) {
@@ -222,7 +240,7 @@ pub fn apply_shortcut(app: &AppHandle, value: &str) {
 }
 
 pub fn register_shortcut(app: &AppHandle, value: &str) -> Result<(), String> {
-    if !x11_shortcuts() {
+    if !supports_global_shortcut() {
         return Ok(());
     }
     validate_shortcut(value)?;
@@ -271,7 +289,7 @@ fn change_shortcut(
 }
 
 fn validate_shortcut(value: &str) -> Result<(), String> {
-    if x11_shortcuts() && !value.is_empty() {
+    if supports_global_shortcut() && !value.is_empty() {
         let shortcut = Shortcut::from_str(value)
             .map_err(|_| "Use a shortcut such as Ctrl+Shift+Space.".to_string())?;
         if shortcut.mods.is_empty() {

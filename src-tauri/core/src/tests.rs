@@ -871,6 +871,12 @@ fn snapshots_wal_restores_safely_and_exports_csv() {
         .unwrap();
     db.backup(&backup).unwrap();
     assert!(db.backup(&live).is_err());
+    #[cfg(windows)]
+    {
+        let alias = temp.path().join("live-alias.sqlite3");
+        std::fs::hard_link(&live, &alias).unwrap();
+        assert!(db.backup(&alias).is_err());
+    }
     db.save_entry(None, input("Later", None), None).unwrap();
     db.restore(&backup).unwrap();
     assert_eq!(db.entries(all("")).unwrap().len(), 1);

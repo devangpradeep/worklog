@@ -1,0 +1,30 @@
+name: Build WorkLog for Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Select the MSVC Rust toolchain
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - run: npm ci
+      - name: Test the journal core
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p worklog-core
+      - name: Build the Windows setup executable
+        run: npm run tauri build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: WorkLog-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

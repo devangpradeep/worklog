@@ -44,7 +44,8 @@ export interface Snapshot {
   captureCategory: number | null
   databasePath: string
   launchAtLogin: boolean | null
-  x11Shortcuts: boolean
+  globalShortcutAvailable: boolean
+  platform: 'linux' | 'windows'
   shortcutError: string | null
   tracking: TrackingState
 }
@@ -115,7 +116,16 @@ export type ReviewAction = 'saveNotes' | 'markReviewed' | 'reopen'
 export type DashboardRoute = { page: 'journal' | 'settings' } | { page: 'review'; date: string }
 export type Transfer = 'backup' | 'restore' | 'export'
 
+export interface ReminderCard {
+  id: number
+  title: string
+  body: string
+  buttons: { id: string; label: string }[]
+}
+
 export const api = {
+  reminderCards: () => invoke<ReminderCard[]>('reminder_cards'),
+  answerReminder: (id: number, action: string | null) => invoke<void>('answer_reminder', { id, action }),
   snapshot: () => invoke<Snapshot>('snapshot'),
   captureContext: () => invoke<CaptureContext>('capture_context'),
   hideCapture: (generation: number) => invoke<void>('hide_capture', { generation }),

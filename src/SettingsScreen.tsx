@@ -137,16 +137,16 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
           <SettingRow title="Remember last category" detail="Start with the category used for the last task started in Quick Capture.">
             <Toggle label="Remember last category" checked={settings.rememberCategory} onChange={value => update('rememberCategory', value)} />
           </SettingRow>
-          {snapshot.x11Shortcuts && <SettingRow title="Global shortcut" detail="Enter a combination such as Ctrl+Shift+Space. Leave it blank to disable.">
+          {snapshot.globalShortcutAvailable && <SettingRow title="Global shortcut" detail="Enter a combination such as Ctrl+Shift+Space. Leave it blank to disable.">
             <input aria-label="Global shortcut" value={settings.shortcut} placeholder="Ctrl+Shift+Space" maxLength={80}
               onChange={event => update('shortcut', event.target.value)} />
           </SettingRow>}
           {snapshot.shortcutError && <ErrorNotice>{snapshot.shortcutError}</ErrorNotice>}
-          <div className="shortcut-help">
-            <h3>{snapshot.x11Shortcuts ? 'Ubuntu keyboard shortcut' : 'Keyboard shortcut on Wayland'}</h3>
+          {snapshot.platform === 'linux' && <div className="shortcut-help">
+            <h3>{snapshot.globalShortcutAvailable ? 'Ubuntu keyboard shortcut' : 'Keyboard shortcut on Wayland'}</h3>
             <p>In Ubuntu Settings, open Keyboard → View and Customize Shortcuts → Custom Shortcuts. Add a shortcut with this command after installing WorkLog.</p>
             <code>/usr/bin/worklog --quick-add</code>
-          </div>
+          </div>}
         </>}
 
         {section === 'Reminders' && <>

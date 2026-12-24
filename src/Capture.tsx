@@ -262,7 +262,7 @@ export default function Capture() {
       </header>
       {showRecent && <RecentTasks key={today} categories={categories} format={settings?.timeFormat ?? '24h'}
         revision={revision} disabled={controlsDisabled} runningCount={taskCount} onBreak={!!snapshot?.tracking.activeBreak}
-        prefill={switchMode} onChoose={switchMode ? prefillTask : restartTask} />}
+        prefill={formMode} onChoose={formMode ? prefillTask : restartTask} />}
       {formMode && !showRecent && <form className="capture-form" onSubmit={submit}>
         <div className="flex items-stretch gap-2">
           <input

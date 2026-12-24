@@ -136,6 +136,10 @@ impl Store {
                     return Err(invalid("Choose a file outside the live WorkLog database."));
                 }
             }
+            #[cfg(windows)]
+            if target.exists() && same_file::is_same_file(&db, &target)? {
+                return Err(invalid("Choose a file outside the live WorkLog database."));
+            }
         }
         Ok(())
     }

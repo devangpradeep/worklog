@@ -564,6 +564,12 @@ fieldset p.help { margin-top: 6px; }
 .capture-error { margin-top: 8px; padding: 5px 8px; border-radius: 6px; background: var(--danger-bg); color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
 .capture-error button { text-decoration: underline; }
 
+.reminders-window { display: grid; gap: 12px; padding: 16px; }
+.reminder-card { padding: 14px; background: var(--subtle); border: 1px solid var(--line); border-radius: 9px; }
+.reminder-card h1 { font-size: 15px; font-weight: 700; }
+.reminder-card p { margin-top: 5px; font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.reminder-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
 @media (max-width: 950px) {
   .app-layout { grid-template-columns: 190px minmax(0, 1fr); }
   .sidebar { padding-inline: 11px; }

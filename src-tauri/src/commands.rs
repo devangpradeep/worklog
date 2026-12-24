@@ -23,7 +23,8 @@ pub struct Snapshot {
     capture_category: Option<i64>,
     database_path: String,
     launch_at_login: Option<bool>,
-    x11_shortcuts: bool,
+    global_shortcut_available: bool,
+    platform: &'static str,
     shortcut_error: Option<String>,
     tracking: TrackingState,
 }
@@ -48,7 +49,8 @@ pub async fn snapshot(app: AppHandle, desktop: State<'_, Desktop>) -> Reply<Snap
         capture_category,
         database_path: desktop.path.display().to_string(),
         launch_at_login: app.autolaunch().is_enabled().ok(),
-        x11_shortcuts: desktop::x11_shortcuts(),
+        global_shortcut_available: desktop::supports_global_shortcut(),
+        platform: std::env::consts::OS,
         shortcut_error: desktop.shortcut_error(),
         tracking,
     })

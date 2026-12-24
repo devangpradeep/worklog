@@ -1,13 +1,57 @@
 use std::time::Duration;
 
 use chrono::{Local, Utc};
-use notify_rust::{Hint, Notification, NotificationResponse};
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use worklog_core::{
     LunchReminder, Reminder, TaskCheckAction, TaskCheckReminder, TaskReminder, TrackingAction,
 };
 
 use crate::desktop::{self, CaptureMode, DashboardRoute, Desktop};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(target_os = "linux")]
+use linux::show_prompt;
+#[cfg(windows)]
+use windows::show_prompt;
+
+#[derive(Clone, Serialize)]
+struct ReminderButton {
+    id: &'static str,
+    label: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Prompt {
+    title: &'static str,
+    body: String,
+    buttons: Vec<ReminderButton>,
+    #[serde(skip)]
+    sound: bool,
+}
+
+impl Prompt {
+    fn new(title: &'static str, body: impl Into<String>, sound: bool) -> Self {
+        Self {
+            title,
+            body: body.into(),
+            buttons: Vec::new(),
+            sound,
+        }
+    }
+
+    fn button(mut self, id: &'static str, label: impl Into<String>) -> Self {
+        self.buttons.push(ReminderButton {
+            id,
+            label: label.into(),
+        });
+        self
+    }
+}
 
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -102,18 +146,20 @@ async fn deliver_lunch_reminder(app: &AppHandle, reminder: &LunchReminder) -> Re
     if !current {
         return Ok(());
     }
-    let notification = base(
+    let prompt = Prompt::new(
         "Time for lunch",
         "Take break ends any running task timers and starts your break.",
         reminder.sound,
     )
-    .action("take-break", "Take break")
-    .show_async()
-    .await
-    .map_err(|error| error.to_string())?;
-    let waiting = notification.wait_for_action_async(|response| match response {
-        NotificationResponse::Default => desktop::show_capture(app),
-        NotificationResponse::Action(name) if name == "take-break" => {
+    .button("default", "Open WorkLog")
+    .button("take-break", "Take break");
+    let remaining = reminder.expires_at - Utc::now().timestamp_millis();
+    let response = show_prompt(app, prompt, Duration::from_millis(remaining.max(0) as u64))
+        .await?
+        .await;
+    match response.as_deref() {
+        Some("default") => desktop::show_capture(app),
+        Some("take-break") => {
             let result = app.state::<Desktop>().db().and_then(|mut db| {
                 db.take_lunch_break(reminder, Local::now())
                     .map_err(|error| error.to_string())
@@ -125,123 +171,87 @@ async fn deliver_lunch_reminder(app: &AppHandle, reminder: &LunchReminder) -> Re
             }
         }
         _ => {}
-    });
-    let remaining = reminder.expires_at - Utc::now().timestamp_millis();
-    let _ = tokio::time::timeout(Duration::from_millis(remaining.max(0) as u64), waiting).await;
-    notification.close_async().await;
+    }
     Ok(())
 }
 
 async fn deliver_task_check(app: &AppHandle, reminder: &TaskCheckReminder) -> Result<(), String> {
-    let description = reminder
-        .task
-        .description
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let mut builder = Notification::new();
-    builder.appname("WorkLog")
-        .summary("Still working on this task?")
-        .body(&format!("{description}\nThis timer has been running for at least an hour. Choose Switch task to set when your next task started."))
-        .icon("worklog")
-        .hint(Hint::DesktopEntry("WorkLog".into()))
-        .hint(Hint::SuppressSound(!reminder.sound))
-        .action("default", "Open WorkLog")
-        .action("keep-working", "Keep working")
-        .action("switch-task", "Switch task");
-    if reminder.sound {
-        builder.hint(Hint::SoundName("message-new-instant".into()));
-    }
-    let notification = builder
-        .show_async()
-        .await
-        .map_err(|error| error.to_string())?;
-    let waiting = notification.wait_for_action_async(|response| {
-        let action = match response {
-            NotificationResponse::Default => {
-                desktop::show_capture(app);
-                return;
-            }
-            NotificationResponse::Action(name) if name == "keep-working" => {
-                TaskCheckAction::KeepWorking
-            }
-            NotificationResponse::Action(name) if name == "switch-task" => {
-                TaskCheckAction::SwitchTask
-            }
-            _ => return,
-        };
-        let result = app.state::<Desktop>().db().and_then(|mut db| {
-            db.answer_task_check(reminder, action, Utc::now().timestamp_millis())
-                .map_err(|error| error.to_string())
-        });
-        match result {
-            Ok(true) if matches!(action, TaskCheckAction::SwitchTask) => {
-                desktop::show_switch_capture(app, reminder.task.id);
-            }
-            Ok(_) => {}
-            Err(error) => eprintln!("WorkLog could not handle the hourly task check: {error}"),
+    let prompt = Prompt::new(
+        "Still working on this task?",
+        format!("{}\nThis timer has been running for at least an hour. Choose Switch task to set when your next task started.", reminder.task.description),
+        reminder.sound,
+    )
+    .button("default", "Open WorkLog")
+    .button("keep-working", "Keep working")
+    .button("switch-task", "Switch task");
+    let response = show_prompt(app, prompt, Duration::from_secs(60 * 60))
+        .await?
+        .await;
+    let action = match response.as_deref() {
+        Some("default") => {
+            desktop::show_capture(app);
+            return Ok(());
         }
+        Some("keep-working") => TaskCheckAction::KeepWorking,
+        Some("switch-task") => TaskCheckAction::SwitchTask,
+        _ => return Ok(()),
+    };
+    let result = app.state::<Desktop>().db().and_then(|mut db| {
+        db.answer_task_check(reminder, action, Utc::now().timestamp_millis())
+            .map_err(|error| error.to_string())
     });
-    let _ = tokio::time::timeout(Duration::from_secs(60 * 60), waiting).await;
-    notification.close_async().await;
+    match result {
+        Ok(true) if matches!(action, TaskCheckAction::SwitchTask) => {
+            desktop::show_switch_capture(app, reminder.task.id);
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("WorkLog could not handle the hourly task check: {error}"),
+    }
     Ok(())
 }
 
 async fn deliver_task_reminder(app: &AppHandle, reminder: &TaskReminder) -> Result<(), String> {
-    let mut builder = Notification::new();
-    builder
-        .appname("WorkLog")
-        .summary("What are you working on?")
-        .body("Your workday is open and no task is running. Start a task or take a break.")
-        .icon("worklog")
-        .hint(Hint::DesktopEntry("WorkLog".into()))
-        .hint(Hint::SuppressSound(!reminder.sound))
-        .action("default", "Start task")
-        .action("start-task", "Start task")
-        .action("take-break", "Take break");
-    if reminder.sound {
-        builder.hint(Hint::SoundName("message-new-instant".into()));
-    }
-    let notification = builder
-        .show_async()
-        .await
-        .map_err(|error| error.to_string())?;
-    let waiting = notification.wait_for_action_async(|response| {
-        let action = match response {
-            NotificationResponse::Default => "start-task",
-            NotificationResponse::Action(name) => name.as_str(),
-            _ => return,
-        };
-        let result = (|| {
-            let desktop = app.state::<Desktop>();
-            let mut db = desktop.db()?;
-            if !db
-                .task_reminder_is_current(reminder, Utc::now().timestamp_millis())
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(());
-            }
-            match action {
-                "take-break" => {
-                    db.track(TrackingAction::StartBreak)
-                        .map_err(|error| error.to_string())?;
-                    drop(db);
-                    desktop::changed(app);
-                }
-                "start-task" => {
-                    drop(db);
-                    desktop::show_capture_mode(app, CaptureMode::Task);
-                }
-                _ => {}
-            }
-            Ok::<(), String>(())
-        })();
-        if let Err(error) = result {
-            eprintln!("WorkLog could not handle the task reminder: {error}");
+    let prompt = Prompt::new(
+        "What are you working on?",
+        "Your workday is open and no task is running. Start a task or take a break.",
+        reminder.sound,
+    )
+    .button("default", "Start task")
+    .button("start-task", "Start task")
+    .button("take-break", "Take break");
+    let response = show_prompt(app, prompt, Duration::from_secs(5 * 60))
+        .await?
+        .await;
+    let Some(action) = response.as_deref() else {
+        return Ok(());
+    };
+    let result = (|| {
+        let desktop = app.state::<Desktop>();
+        let mut db = desktop.db()?;
+        if !db
+            .task_reminder_is_current(reminder, Utc::now().timestamp_millis())
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(());
         }
-    });
-    let _ = tokio::time::timeout(Duration::from_secs(5 * 60), waiting).await;
-    notification.close_async().await;
+        match action {
+            "take-break" => {
+                db.track(TrackingAction::StartBreak)
+                    .map_err(|error| error.to_string())?;
+                drop(db);
+                desktop::changed(app);
+            }
+            "default" | "start-task" => {
+                drop(db);
+                desktop::show_capture_mode(app, CaptureMode::Task);
+            }
+            _ => {}
+        }
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = result {
+        eprintln!("WorkLog could not handle the task reminder: {error}");
+    }
     Ok(())
 }
 
@@ -251,17 +261,17 @@ async fn deliver(app: AppHandle, reminder: Reminder) -> Result<(), String> {
         1 => "You have 1 activity today. Review your work before finishing.".into(),
         count => format!("You have {count} activities today. Review your work before finishing."),
     };
-    let notification = base("WorkLog — Daily Review", &body, reminder.sound)
-        .action("review", "Open Dashboard")
-        .action("snooze", &format!("Snooze {} min", reminder.snooze_minutes))
-        .show_async()
-        .await
-        .map_err(|error| error.to_string())?;
+    let prompt = Prompt::new("WorkLog — Daily Review", body, reminder.sound)
+        .button("default", "Open WorkLog")
+        .button("review", "Open Dashboard")
+        .button("snooze", format!("Snooze {} min", reminder.snooze_minutes));
+    let response = show_prompt(&app, prompt, Duration::from_secs(3 * 60 * 60))
+        .await?
+        .await;
     let date = reminder.date;
-    let waiting = notification.wait_for_action_async(move |response| match response {
-        NotificationResponse::Default => open_review(&app, date),
-        NotificationResponse::Action(name) if name == "review" => open_review(&app, date),
-        NotificationResponse::Action(name) if name == "snooze" => {
+    match response.as_deref() {
+        Some("default" | "review") => open_review(&app, date),
+        Some("snooze") => {
             let result = app.state::<Desktop>().db().and_then(|mut db| {
                 db.snooze_reminder(&date, Local::now())
                     .map_err(|error| error.to_string())
@@ -271,54 +281,24 @@ async fn deliver(app: AppHandle, reminder: Reminder) -> Result<(), String> {
             }
         }
         _ => {}
-    });
-    let _ = tokio::time::timeout(Duration::from_secs(3 * 60 * 60), waiting).await;
-    notification.close_async().await;
+    }
     Ok(())
 }
 
 pub async fn test(app: AppHandle, sound: bool) -> Result<(), String> {
-    let notification = base(
-        "WorkLog",
-        "Daily review notifications will appear here.",
-        sound,
-    )
-    .action("review", "Open Dashboard")
-    .show_async()
-    .await
-    .map_err(|error| error.to_string())?;
+    let prompt = Prompt::new("WorkLog", "Daily review notifications will appear here.", sound)
+        .button("default", "Open WorkLog")
+        .button("review", "Open Dashboard");
+    let response = show_prompt(&app, prompt, Duration::from_secs(60)).await?;
     tauri::async_runtime::spawn(async move {
-        let waiting = notification.wait_for_action_async(move |response| {
-            if matches!(
-                response,
-                NotificationResponse::Default | NotificationResponse::Action(_)
-            ) {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    desktop::show_dashboard(&handle, DashboardRoute::Journal)
-                });
-            }
-        });
-        let _ = tokio::time::timeout(Duration::from_secs(60), waiting).await;
-        notification.close_async().await;
+        if response.await.is_some() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                desktop::show_dashboard(&handle, DashboardRoute::Journal)
+            });
+        }
     });
     Ok(())
-}
-
-fn base(title: &str, body: &str, sound: bool) -> Notification {
-    let mut notification = Notification::new();
-    notification
-        .appname("WorkLog")
-        .summary(title)
-        .body(body)
-        .icon("worklog")
-        .hint(Hint::DesktopEntry("WorkLog".into()))
-        .hint(Hint::SuppressSound(!sound))
-        .action("default", "Open WorkLog");
-    if sound {
-        notification.hint(Hint::SoundName("message-new-instant".into()));
-    }
-    notification
 }
 
 fn open_review(app: &AppHandle, date: String) {

@@ -1,6 +1,6 @@
 # WorkLog
 
-WorkLog is a personal, local-first work journal for Ubuntu 24.04. It keeps quick notes, timed tasks, and breaks together in a daily timeline. The desktop app uses Tauri 2, Rust, and React. It runs offline and stores the journal in SQLite.
+WorkLog is a personal, local-first work journal for Ubuntu 24.04 and Windows. It keeps quick notes, timed tasks, and breaks together in a daily timeline. The desktop app uses Tauri 2, Rust, and React. It runs offline and stores the journal in SQLite.
 
 ## Features
 
@@ -11,6 +11,8 @@ WorkLog is a personal, local-first work journal for Ubuntu 24.04. It keeps quick
 - **Local data controls** include SQLite backup and restore, CSV export, editable categories, reference prefixes such as `NCR`, and light and dark themes.
 
 ## Build from source
+
+### Ubuntu 24.04
 
 Use Ubuntu 24.04, Node.js 24 with npm, and the stable Rust toolchain. Install the system dependencies below. [Install Rust](https://rustup.rs/) · [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
 
@@ -35,13 +37,25 @@ npm run tauri build -- --bundles deb
 
 Tauri writes the package under `src-tauri/target/release/bundle/deb/`. Build on Ubuntu 24.04 for your target architecture. [Tauri Debian packaging](https://v2.tauri.app/distribute/debian/)
 
-For the 0.2.22 amd64 build, run the following from the repository root. If you are upgrading, choose **Quit WorkLog** from the tray first.
+For the 0.2.23 amd64 build, run the following from the repository root. If you are upgrading, choose **Quit WorkLog** from the tray first.
 
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/WorkLog_0.2.22_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/WorkLog_0.2.23_amd64.deb
 ```
 
 Open **WorkLog** from Applications or run `worklog` in a terminal.
+
+### Windows setup executable
+
+Build on x64 Windows with Node.js 24, Rust's x86_64 MSVC toolchain, the Visual Studio C++ Build Tools, and WebView2. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/) · [Tauri Windows installer](https://v2.tauri.app/distribute/windows-installer/)
+
+```powershell
+npm ci
+npm test
+npm run tauri build
+```
+
+Tauri uses `src-tauri/tauri.windows.conf.json` on Windows and writes the per-user NSIS `*-setup.exe` under `src-tauri/target/release/bundle/nsis/`. The manual **Build WorkLog for Windows** GitHub Actions workflow runs the same core tests and uploads the setup executable as a workflow artifact.
 
 ## Everyday use
 
@@ -63,7 +77,7 @@ Choose **Open dashboard** at the top of Quick Capture to return to the journal. 
 
 WorkLog suggests a category as you type a new task or activity. For example, `Multi site testing` selects **Testing** and `TMI release` selects **Deployment**. The category shows **(auto)** when it matches the text. With no match, Quick Capture uses your usual category setting. Choose a category or **No category** to override the suggestion for that entry.
 
-To pick up a task you finished today, choose **Recent tasks** in Quick Capture and select **Start again**. A new timer uses the same name, category, and reference. **By activity** totals the matching time blocks on each day.
+To pick up a task you finished today, open **Start task** and choose **Recent tasks → Use task** to fill in its name, category, and reference. Set **Started**, then press **Start task** or **Enter**. From the Quick Capture overview, **Recent tasks → Start again** starts a timer immediately. **By activity** totals the matching time blocks on each day.
 
 When starting a task in Quick Capture, choose **Now**, **15 minutes ago**, or **Custom time** under **Started**. An earlier start extends the current work session when needed. If it overlaps a recorded break, correct that break or choose a later start.
 
@@ -83,9 +97,22 @@ In the dashboard, **Ctrl+N** opens Quick Capture and **Ctrl+F** focuses journal 
 - **Wayland shortcuts** can be configured under **Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts**. Set the command to `/usr/bin/worklog --quick-add`. GNOME controls window focus and placement, so click Quick Capture if it opens without keyboard focus. On X11, configure the shortcut in **WorkLog → Settings → Quick Capture**. [Tauri global hotkey platform support](https://github.com/tauri-apps/global-hotkey#platforms-supported)
 - **Review reminders** use the Linux notification service. **Open Dashboard** opens the corresponding daily review, and **Snooze** schedules another alert. A restart or resume can deliver a missed reminder up to three hours after its scheduled time on the same date.
 
+## Windows desktop integration
+
+Right-click the WorkLog tray icon to open Quick Capture, the dashboard, or Settings. Configure a global keyboard shortcut under **Settings → Quick Capture** and enable **Launch at login** under **Settings → General**.
+
+Reminders appear in a WorkLog window. Use **Keep working** or **Switch task** for an hourly check, **Start task** or **Take break** for a task reminder, **Take break** for lunch, and **Open Dashboard** or **Snooze** for a daily review.
+
+Use a disposable Windows account or VM for the smoke test.
+
+- Install the setup executable. Check the tray, global shortcut, launch at login, and opening Quick Capture from a second launch.
+- Start a task, start and end a break, and open **Send test** under **Settings → Reminders**.
+- Backdate a task by more than an hour and check **Keep working** and **Switch task**. Set the lunch time a few minutes ahead and check **Take break**. Set a daily review reminder for an unreviewed day and check **Snooze** and **Open Dashboard**.
+- Use the Data settings to back up, export, and restore the test journal.
+
 ## Journal data
 
-The database is at `$XDG_DATA_HOME/io.worklog.desktop/worklog.sqlite3`, typically `~/.local/share/io.worklog.desktop/worklog.sqlite3`. The current location is shown under **Settings → Data**, where you can back up the journal, restore a snapshot, or export entries as CSV. Backups include work sessions and database preferences. WorkLog migrates a backup to the current schema before restoring it.
+The database is typically at `~/.local/share/io.worklog.desktop/worklog.sqlite3` on Ubuntu or `%APPDATA%\io.worklog.desktop\worklog.sqlite3` on Windows. The current location is shown under **Settings → Data**, where you can back up the journal, restore a snapshot, or export entries as CSV. Backups include work sessions and database preferences. WorkLog migrates a backup to the current schema before restoring it.
 
 ## Project layout and tests
 
@@ -100,6 +127,12 @@ cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
 ```
 
 The test suite covers journal entries, workday totals, reviews, reminders, database migrations, backup and restore, and CSV export.
+
+To check recent-task prefilling in Quick Capture, build the Linux binary and run the desktop test below. It uses a temporary journal and requires `xvfb`, `xauth`, `xdotool`, `dbus-run-session`, `python3-gi`, and `gir1.2-atspi-2.0`.
+
+```bash
+/usr/bin/python3 tests/quick_capture_recent.py src-tauri/target/release/worklog
+```
 
 ### GNOME and Wayland smoke test
 

@@ -1,8 +1,12 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod commands;
 mod desktop;
 mod notifications;
 
-use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt};
+use std::fs::DirBuilder;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -30,7 +34,7 @@ fn main() {
         ))
         .plugin(tauri_plugin_dialog::init());
 
-    if desktop::x11_shortcuts() {
+    if desktop::supports_global_shortcut() {
         builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
@@ -46,9 +50,11 @@ fn main() {
         .setup(move |app| {
             let directory = app.path().app_data_dir()?;
             let path = directory.join("worklog.sqlite3");
-            let store = DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
+            let mut builder = DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            builder.mode(0o700);
+            let store = builder
                 .create(&directory)
                 .map_err(worklog_core::Error::from)
                 .and_then(|_| Store::open(&path));
@@ -69,6 +75,8 @@ fn main() {
             let settings = store.settings().unwrap_or_default();
             let desktop = Desktop::new(path, store, &settings);
             app.manage(desktop);
+            #[cfg(windows)]
+            notifications::windows::setup(app.handle())?;
             desktop::apply_theme(app.handle(), settings.theme);
             desktop::apply_shortcut(app.handle(), &settings.shortcut);
             let tray_available = match desktop::create_tray(app.handle()) {
@@ -85,6 +93,11 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                #[cfg(windows)]
+                if notifications::windows::dismiss_window(window) {
+                    let _ = window.hide();
+                    return;
+                }
                 if window.label() == "dashboard"
                     && window
                         .try_state::<Desktop>()
@@ -97,6 +110,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            notifications::windows::reminder_cards,
+            #[cfg(windows)]
+            notifications::windows::answer_reminder,
             snapshot,
             capture_context,
             hide_capture,
