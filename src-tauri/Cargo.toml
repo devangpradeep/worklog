@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "worklog"
-version = "0.2.23"
+version = "0.2.25"
 description = "A local work journal for Ubuntu"
 edition = "2021"
 rust-version = "1.90"
@@ -21,6 +21,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["sync", "time"] }
+futures-lite = "2"
 worklog-core = { path = "core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

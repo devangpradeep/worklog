@@ -8,8 +8,6 @@ use crate::{
     Entry, EntryKind, Result, ReviewStatus, Settings, Store,
 };
 
-const TASK_REMINDER_INTERVAL: i64 = 5 * 60_000;
-const TASK_CHECK_INTERVAL: i64 = 60 * 60_000;
 const LUNCH_REMINDER_WINDOW: i64 = 5 * 60_000;
 
 #[derive(Debug)]
@@ -204,6 +202,7 @@ impl Store {
         if !settings.task_checks_enabled {
             return Ok(Vec::new());
         }
+        let interval = i64::from(settings.task_check_minutes) * 60_000;
         let tasks: Vec<_> = crate::tracking::running_entries(&tx)?
             .into_iter()
             .filter(|entry| entry.kind == EntryKind::Activity)
@@ -224,7 +223,7 @@ impl Store {
             let checked_at = previous
                 .as_ref()
                 .map_or(task.activity_at, |delivery| delivery.sent_at);
-            if now.saturating_sub(checked_at.max(task.activity_at)) < TASK_CHECK_INTERVAL {
+            if now.saturating_sub(checked_at.max(task.activity_at)) < interval {
                 continue;
             }
             if let Some(delivery) = previous {
@@ -314,10 +313,11 @@ impl Store {
         if !settings.task_reminders_enabled {
             return Ok(None);
         }
+        let interval = i64::from(settings.task_reminder_minutes) * 60_000;
         let Some((session_id, idle_since)) = idle_workday(&tx, now)? else {
             return Ok(None);
         };
-        if now.saturating_sub(idle_since) < TASK_REMINDER_INTERVAL {
+        if now.saturating_sub(idle_since) < interval {
             return Ok(None);
         }
         let previous: Option<TaskReminderDelivery> =
@@ -325,7 +325,7 @@ impl Store {
         if previous.is_some_and(|delivery| {
             delivery.session_id == session_id
                 && delivery.idle_since == idle_since
-                && now.saturating_sub(delivery.sent_at) < TASK_REMINDER_INTERVAL
+                && now.saturating_sub(delivery.sent_at) < interval
         }) {
             return Ok(None);
         }
@@ -348,8 +348,18 @@ impl Store {
     }
 
     pub fn task_reminder_is_current(&self, reminder: &TaskReminder, now: i64) -> Result<bool> {
-        Ok(self.settings()?.task_reminders_enabled
-            && idle_workday(&self.conn, now)? == Some((reminder.session_id, reminder.idle_since)))
+        if !self.settings()?.task_reminders_enabled
+            || idle_workday(&self.conn, now)? != Some((reminder.session_id, reminder.idle_since))
+        {
+            return Ok(false);
+        }
+        let latest: Option<TaskReminderDelivery> =
+            read_setting(&self.conn, "task_reminder_delivery")?;
+        Ok(latest.is_some_and(|delivery| {
+            delivery.session_id == reminder.session_id
+                && delivery.idle_since == reminder.idle_since
+                && delivery.sent_at == reminder.sent_at
+        }))
     }
 
     pub fn retry_task_reminder(&mut self, reminder: &TaskReminder) -> Result<()> {

@@ -89,6 +89,12 @@ def check_recent_task(binary):
         assert Atspi.Text.get_text(task_input, 0, -1) == title
 
         click("combo box", "Started")
+        find("list box", "Started")
+        subprocess.run(["xdotool", "key", "--delay", "80", "End", "Escape"], check=True)
+        assert Atspi.Text.get_text(find("entry", "Task"), 0, -1) == title
+        assert entries() == before, "Dismissing the Started menu wrote an activity"
+
+        click("combo box", "Started")
         subprocess.run(["xdotool", "key", "--delay", "80", "Home", "Down", "Return"], check=True)
         click("push button", "Recent tasks")
         click("push button", title, prefix=True)

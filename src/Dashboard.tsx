@@ -5,6 +5,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { api, errorText, type CaptureMode, type Entry, type Review, type ReviewAction } from './api'
 import Calendar from './Calendar'
+import Dropdown from './Dropdown'
 import EntryEditor, { DeleteEntry } from './EntryEditor'
 import { useData, useNativeEvent, useToday, useWorkdaySummary } from './hooks'
 import JournalEntries from './JournalEntries'
@@ -274,15 +275,13 @@ export default function Dashboard() {
                         <button type="button" aria-pressed={!byActivity} onClick={() => setByActivity(false)}>Time order</button>
                         <button type="button" aria-pressed={byActivity} onClick={() => setByActivity(true)}>By activity</button>
                       </div>}
-                      <label className="filter-control">
-                        <ListFilter size={15} />
-                        <span className="sr-only">Filter by category</span>
-                        <select value={category} onChange={event => setCategory(event.target.value)}>
-                          <option value="all">All categories</option>
-                          <option value="none">Uncategorized</option>
-                          {categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                        </select>
-                      </label>
+                      <Dropdown label="Filter by category" value={category} icon={<ListFilter size={15} aria-hidden="true" />}
+                        options={[
+                          { value: 'all', label: 'All categories' },
+                          { value: 'none', label: 'Uncategorized' },
+                          ...categories.map(item => ({ value: String(item.id), label: item.name })),
+                        ]}
+                        onChange={setCategory} />
                       {!searchActive && <button className="icon-button timeline-add" title="Add activity to selected day"
                         aria-label="Add activity to selected day" disabled={!snapshot} onClick={() => setEditor({ date })}><Plus size={18} /></button>}
                     </div>
@@ -317,6 +316,7 @@ export default function Dashboard() {
       </div>
 
       {snapshot && editor && <EntryEditor date={editor.date} entry={editor.entry} categories={categories} format={timeFormat}
+        categoryRules={snapshot.settings.categoryRules}
         detectReferences={snapshot.settings.detectReferences} onDismiss={() => setEditor(undefined)}
         onSaved={saved => {
           setEditor(undefined)

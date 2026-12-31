@@ -1,6 +1,7 @@
 import { AlertCircle, Check, NotebookText } from 'lucide-react'
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { Category } from './api'
+import Dropdown, { type DropdownOption } from './Dropdown'
 
 export function Brand({ small = false }: { small?: boolean }) {
   return <span className={small ? 'brand-icon brand-icon-small' : 'brand-icon'} aria-hidden="true"><NotebookText /></span>
@@ -14,14 +15,14 @@ export function SuccessNotice({ children }: { children: ReactNode }) {
   return <div className="notice notice-success" role="status"><Check size={16} /><span>{children}</span></div>
 }
 
-export function CategoryOptions({ categories, retained }: { categories: Category[]; retained?: number | null }) {
-  return categories.filter(item => item.isActive || item.id === retained).map(item =>
-    <option key={item.id} value={item.id}>{item.name}{item.isActive ? '' : ' (inactive)'}</option>,
-  )
+export function categoryOptions(categories: Category[], retained?: number | null) {
+  return categories.filter(item => item.isActive || item.id === retained).map(item => ({
+    value: item.id,
+    label: item.isActive ? item.name : `${item.name} (inactive)`,
+  }))
 }
 
 interface ActivityCategorySelectProps {
-  id?: string
   categories: Category[]
   value: number | null | undefined
   automaticCategory?: Category | null
@@ -32,20 +33,18 @@ interface ActivityCategorySelectProps {
 }
 
 export function ActivityCategorySelect({
-  id, categories, value, automaticCategory, fallbackCategoryId, retained, disabled, onChange,
+  categories, value, automaticCategory, fallbackCategoryId, retained, disabled, onChange,
 }: ActivityCategorySelectProps) {
   const selected = value === undefined ? (automaticCategory ? 'auto' : fallbackCategoryId) : value
-  return <select id={id} value={selected ?? ''} disabled={disabled}
-    onChange={event => {
-      const selected = event.target.value
-      onChange(selected === 'auto' ? undefined : selected ? Number(selected) : null)
-    }}>
-    {automaticCategory !== undefined && <option value="auto">
-      {automaticCategory ? `${automaticCategory.name} (auto)` : 'Automatic'}
-    </option>}
-    <option value="">No category</option>
-    <CategoryOptions categories={categories} retained={retained} />
-  </select>
+  const options: DropdownOption<number | '' | 'auto'>[] = [
+    { value: '', label: 'No category' },
+    ...categoryOptions(categories, retained),
+  ]
+  if (automaticCategory !== undefined) {
+    options.unshift({ value: 'auto', label: automaticCategory ? `${automaticCategory.name} (auto)` : 'Automatic' })
+  }
+  return <Dropdown label="Category" value={selected ?? ''} disabled={disabled} options={options}
+    onChange={category => onChange(category === 'auto' ? undefined : typeof category === 'number' ? category : null)} />
 }
 
 export function Modal({ title, onDismiss, children }: { title: string; onDismiss: () => void; children: ReactNode }) {

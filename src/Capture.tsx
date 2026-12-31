@@ -6,6 +6,7 @@ import { useData, useNativeEvent, useToday, useWorkdaySummary } from './hooks'
 import { dateTimeInput, formatRelativeTime, localDay, timestampFromInput, type DateTimeInput } from './time'
 import { ActivityCategorySelect, Brand } from './ui'
 import CaptureTracking from './CaptureTracking'
+import Dropdown from './Dropdown'
 import RecentTasks from './RecentTasks'
 import DateTimeFields from './DateTimeFields'
 
@@ -76,7 +77,7 @@ export default function Capture() {
   const startLabel = switchMode ? 'Switch task' : taskCount === 1 ? 'Start second task' : 'Start task'
 
   const categories = snapshot?.categories ?? []
-  const automaticCategory = suggestCategory(draft.description, categories)
+  const automaticCategory = suggestCategory(draft.description, categories, snapshot?.settings.categoryRules ?? [])
   const fallbackCategoryId = categories.find(category => category.isActive && category.id === snapshot?.captureCategory)?.id ?? null
   const selectedCategory = draft.categoryId === undefined
     ? undefined
@@ -281,8 +282,7 @@ export default function Capture() {
         </div>
         <div className="capture-options">
           <div className="capture-entry-options">
-            <label htmlFor="capture-category" className="sr-only">Category</label>
-            <ActivityCategorySelect id="capture-category" categories={categories} value={selectedCategory}
+            <ActivityCategorySelect categories={categories} value={selectedCategory}
               automaticCategory={automaticCategory} fallbackCategoryId={fallbackCategoryId} disabled={!snapshot || controlsDisabled}
               onChange={categoryId => update({ ...draft, categoryId, key: undefined })} />
             {recentTasksButton}
@@ -290,16 +290,17 @@ export default function Capture() {
           <span className="capture-hint"><kbd>Enter</kbd> to {switchMode ? 'switch' : 'start'} <span aria-hidden="true">·</span> <kbd>Esc</kbd> to hide</span>
         </div>
         <div className="capture-start-time">
-          <label htmlFor="capture-start">Started</label>
-          <select id="capture-start" value={startChoice} disabled={controlsDisabled} onChange={event => {
-            const start = event.target.value as Draft['start']
-            update({ ...draft, start, key: undefined, startedAt: draft.startedAt ?? dateTimeInput(new Date(), settings?.timeFormat ?? '24h') })
-            setError('')
-          }}>
-            <option value="now">Now</option>
-            <option value="15m">15 minutes ago</option>
-            <option value="custom">Custom time…</option>
-          </select>
+          <span>Started</span>
+          <Dropdown label="Started" value={startChoice} disabled={controlsDisabled}
+            options={[
+              { value: 'now', label: 'Now' },
+              { value: '15m', label: '15 minutes ago' },
+              { value: 'custom', label: 'Custom time…' },
+            ]}
+            onChange={start => {
+              update({ ...draft, start, key: undefined, startedAt: draft.startedAt ?? dateTimeInput(new Date(), settings?.timeFormat ?? '24h') })
+              setError('')
+            }} />
           {draft.reference && <span className="reference-tag">{draft.reference.prefix} {draft.reference.number}</span>}
         </div>
         {startChoice === 'custom' && draft.startedAt && <DateTimeFields label="Start"

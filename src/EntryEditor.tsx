@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
-import { api, errorText, type Category, type Entry, type EntryKind, type TimeFormat } from './api'
+import { api, errorText, type Category, type CategoryRule, type Entry, type EntryKind, type TimeFormat } from './api'
 import { suggestCategory } from './activityCategory'
 import DateTimeFields from './DateTimeFields'
+import Dropdown from './Dropdown'
 import { dateTimeInput, dateTimeInputChanged, timestampFromInput } from './time'
 import { ActivityCategorySelect, ErrorNotice, Modal } from './ui'
 
@@ -9,13 +10,14 @@ interface Props {
   date: string
   entry?: Entry
   categories: Category[]
+  categoryRules: CategoryRule[]
   format: TimeFormat
   detectReferences: boolean
   onDismiss: () => void
   onSaved: (entry: Entry) => void
 }
 
-export default function EntryEditor({ date, entry, categories, format, detectReferences, onDismiss, onSaved }: Props) {
+export default function EntryEditor({ date, entry, categories, categoryRules, format, detectReferences, onDismiss, onSaved }: Props) {
   const [originalTime] = useState(() => dateTimeInput(new Date(entry?.activityAt ?? Date.now()), format, entry ? undefined : date))
   const originalEndAt = entry?.endAt ?? null
   const originalEnd = originalEndAt === null ? null : dateTimeInput(new Date(originalEndAt), format)
@@ -25,7 +27,7 @@ export default function EntryEditor({ date, entry, categories, format, detectRef
   const isBreak = kind === 'break'
   const [description, setDescription] = useState(entry?.description ?? '')
   const [selectedCategory, setSelectedCategory] = useState(entry?.categoryId)
-  const automaticCategory = entry || isBreak ? undefined : suggestCategory(description, categories)
+  const automaticCategory = entry || isBreak ? undefined : suggestCategory(description, categories, categoryRules)
   const categoryId = selectedCategory === undefined ? automaticCategory?.id ?? null : selectedCategory
   const [activityAt, setActivityAt] = useState(originalTime)
   const [prefix, setPrefix] = useState(entry?.reference?.prefix ?? '')
@@ -71,10 +73,9 @@ export default function EntryEditor({ date, entry, categories, format, detectRef
       <form onSubmit={save} className="stack-form">
         <div className="form-grid">
           <label className="field">Type
-            <select value={kind} onChange={event => setKind(event.target.value as EntryKind)}>
-              <option value="activity">Task / activity</option>
-              <option value="break">Break</option>
-            </select>
+            <Dropdown label="Type" value={kind}
+              options={[{ value: 'activity', label: 'Task / activity' }, { value: 'break', label: 'Break' }]}
+              onChange={setKind} />
           </label>
           {!isBreak && <label className="field">Category
             <ActivityCategorySelect categories={categories} value={selectedCategory}

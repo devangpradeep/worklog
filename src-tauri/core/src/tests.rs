@@ -163,6 +163,188 @@ fn creates_and_deduplicates_quick_capture_with_utc_timestamps() {
 }
 
 #[test]
+fn reminder_intervals_default_for_old_settings_and_reject_invalid_values() {
+    let mut db = database();
+    crate::store::write_setting(
+        &db.conn,
+        "preferences",
+        &serde_json::json!({"taskRemindersEnabled": false}),
+    )
+    .unwrap();
+    let legacy = db.settings().unwrap();
+    assert_eq!(legacy.task_reminder_minutes, 5);
+    assert_eq!(legacy.task_check_minutes, 60);
+    assert!(!legacy.task_reminders_enabled);
+    for invalid in [0, 181] {
+        let mut settings = legacy.clone();
+        settings.task_reminder_minutes = invalid;
+        assert!(db.save_settings(settings).is_err());
+        let mut settings = legacy.clone();
+        settings.task_check_minutes = invalid;
+        assert!(db.save_settings(settings).is_err());
+    }
+    assert!(
+        serde_json::from_value::<Settings>(serde_json::json!({"taskCheckMinutes": 2.5})).is_err()
+    );
+    assert_eq!(db.settings().unwrap(), legacy);
+}
+
+#[test]
+fn custom_idle_interval_recalculates_from_last_delivery_and_restarts_after_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("worklog.sqlite3");
+    let mut db = Store::open(&path).unwrap();
+    let minute = 60_000;
+    let start = Utc::now().timestamp_millis() - 20 * minute;
+    db.conn
+        .execute(
+            "INSERT INTO work_sessions (started_at) VALUES (?1)",
+            [start],
+        )
+        .unwrap();
+    let mut settings = db.settings().unwrap();
+    settings.task_reminder_minutes = 3;
+    db.save_settings(settings.clone()).unwrap();
+    assert!(db
+        .claim_task_reminder(start + 3 * minute - 1)
+        .unwrap()
+        .is_none());
+    let first = db.claim_task_reminder(start + 3 * minute).unwrap().unwrap();
+    settings.task_reminder_minutes = 8;
+    db.save_settings(settings.clone()).unwrap();
+    drop(db);
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(db.settings().unwrap(), settings);
+    assert!(db
+        .claim_task_reminder(start + 11 * minute - 1)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .claim_task_reminder(start + 11 * minute)
+        .unwrap()
+        .is_some());
+    assert!(!db
+        .task_reminder_is_current(&first, start + 11 * minute)
+        .unwrap());
+    settings.task_reminder_minutes = 2;
+    db.save_settings(settings).unwrap();
+    assert!(db
+        .claim_task_reminder(start + 13 * minute - 1)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .claim_task_reminder(start + 13 * minute)
+        .unwrap()
+        .is_some());
+    assert!(db
+        .claim_task_reminder(start + 13 * minute)
+        .unwrap()
+        .is_none());
+
+    db.track(crate::TrackingAction::StartBreak).unwrap();
+    let active_break = db.tracking_state().unwrap().active_break.unwrap();
+    assert!(db
+        .claim_task_reminder(active_break.activity_at + 5 * minute)
+        .unwrap()
+        .is_none());
+    db.track(crate::TrackingAction::EndBreak {
+        id: active_break.id,
+    })
+    .unwrap();
+    let ended_at = db.entry(active_break.id).unwrap().end_at.unwrap();
+    assert!(db
+        .claim_task_reminder(ended_at + 2 * minute - 1)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .claim_task_reminder(ended_at + 2 * minute)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn custom_task_checks_track_each_timer_and_keep_their_baselines() {
+    use crate::TaskCheckAction::KeepWorking;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("worklog.sqlite3");
+    let mut db = Store::open(&path).unwrap();
+    let minute = 60_000;
+    let now = Utc::now().timestamp_millis();
+    let mut settings = db.settings().unwrap();
+    settings.task_check_minutes = 12;
+    db.save_settings(settings.clone()).unwrap();
+    let a = db
+        .start_task(
+            input("Task A", Some(now - 12 * minute)),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .unwrap();
+    let b = db
+        .start_task(
+            input("Task B", Some(now - 6 * minute)),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        )
+        .unwrap();
+    assert!(db.claim_task_checks(now - 1).unwrap().is_empty());
+    assert_eq!(
+        db.claim_task_checks(now).unwrap().pop().unwrap().task.id,
+        a.id
+    );
+
+    settings.task_check_minutes = 18;
+    db.save_settings(settings.clone()).unwrap();
+    let later = now + 12 * minute;
+    assert!(db.claim_task_checks(later - 1).unwrap().is_empty());
+    assert_eq!(
+        db.claim_task_checks(later).unwrap().pop().unwrap().task.id,
+        b.id
+    );
+    settings.task_check_minutes = 8;
+    db.save_settings(settings.clone()).unwrap();
+    let check = db.claim_task_checks(later).unwrap().pop().unwrap();
+    assert_eq!(check.task.id, a.id);
+    let confirmed = later + minute;
+    assert!(db
+        .answer_task_check(&check, KeepWorking, confirmed)
+        .unwrap());
+    drop(db);
+
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(db.settings().unwrap(), settings);
+    assert!(db
+        .claim_task_checks(later + 8 * minute - 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.claim_task_checks(later + 8 * minute)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .task
+            .id,
+        b.id
+    );
+    assert_eq!(
+        db.claim_task_checks(confirmed + 8 * minute)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .task
+            .id,
+        a.id
+    );
+    assert!(db
+        .claim_task_checks(confirmed + 8 * minute)
+        .unwrap()
+        .is_empty());
+    let a_after = db.entry(a.id).unwrap();
+    let b_after = db.entry(b.id).unwrap();
+    assert_eq!((a_after.activity_at, a_after.end_at), (a.activity_at, None));
+    assert_eq!((b_after.activity_at, b_after.end_at), (b.activity_at, None));
+}
+
+#[test]
 fn task_reminders_repeat_every_five_idle_minutes_and_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("worklog.sqlite3");
@@ -755,6 +937,66 @@ fn categories_and_preferences_persist_without_losing_existing_entries() {
     ids.reverse();
     db.reorder_categories(ids.clone()).unwrap();
     assert_eq!(db.categories().unwrap()[0].id, ids[0]);
+}
+
+#[test]
+fn category_rules_persist_in_order_and_validate_category_references() {
+    use crate::{CategoryMatch, CategoryRule};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("worklog.sqlite3");
+    let mut db = Store::open(&path).unwrap();
+    crate::store::write_setting(
+        &db.conn,
+        "preferences",
+        &serde_json::json!({
+            "rememberCategory": true,
+            "defaultCategory": 1,
+        }),
+    )
+    .unwrap();
+    let mut settings = db.settings().unwrap();
+    assert!(settings.category_rules.is_empty());
+    let meeting = CategoryRule {
+        category_id: 7,
+        pattern: " meeting ".into(),
+        match_type: CategoryMatch::EndsWith,
+        enabled: true,
+    };
+    settings.category_rules = vec![
+        meeting.clone(),
+        CategoryRule {
+            category_id: 2,
+            pattern: "testing".into(),
+            match_type: CategoryMatch::Contains,
+            enabled: false,
+        },
+    ];
+    let saved = db.save_settings(settings).unwrap();
+    assert_eq!(saved.category_rules[0].pattern, "meeting");
+    drop(db);
+
+    let mut db = Store::open(&path).unwrap();
+    assert_eq!(db.settings().unwrap(), saved);
+    assert_eq!(db.capture_category(&saved).unwrap(), Some(1));
+    let mut invalid = saved.clone();
+    invalid.category_rules[0].pattern = " ".into();
+    assert!(db.save_settings(invalid).is_err());
+    let mut invalid = saved.clone();
+    invalid.category_rules[0].category_id = 1000;
+    assert!(db.save_settings(invalid).is_err());
+    db.save_category(CategoryInput {
+        id: Some(7),
+        name: "Renamed category".into(),
+        color: "#123456".into(),
+        is_active: false,
+    })
+    .unwrap();
+    assert_eq!(db.settings().unwrap(), saved);
+    let mut reordered = saved;
+    reordered.category_rules.reverse();
+    reordered.category_rules.pop();
+    assert_eq!(db.save_settings(reordered.clone()).unwrap(), reordered);
 }
 
 #[test]

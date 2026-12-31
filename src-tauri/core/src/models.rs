@@ -4,6 +4,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::{invalid, Result};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CategoryMatch {
+    StartsWith,
+    EndsWith,
+    Contains,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRule {
+    pub category_id: i64,
+    pub pattern: String,
+    pub match_type: CategoryMatch,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -12,12 +29,15 @@ pub struct Settings {
     pub time_format: TimeFormat,
     pub hide_after_save: bool,
     pub default_category: Option<i64>,
+    pub category_rules: Vec<CategoryRule>,
     pub shortcut: String,
     pub show_confirmation: bool,
     pub remember_category: bool,
     pub reminders_enabled: bool,
     pub task_reminders_enabled: bool,
+    pub task_reminder_minutes: u32,
     pub task_checks_enabled: bool,
+    pub task_check_minutes: u32,
     pub lunch_reminder_enabled: bool,
     pub lunch_reminder_time: String,
     pub reminder_time: String,
@@ -36,12 +56,15 @@ impl Default for Settings {
             time_format: TimeFormat::TwentyFourHour,
             hide_after_save: true,
             default_category: None,
+            category_rules: Vec::new(),
             shortcut: String::new(),
             show_confirmation: true,
             remember_category: false,
             reminders_enabled: false,
             task_reminders_enabled: true,
+            task_reminder_minutes: 5,
             task_checks_enabled: true,
+            task_check_minutes: 60,
             lunch_reminder_enabled: true,
             lunch_reminder_time: "13:00".into(),
             reminder_time: "17:30".into(),
@@ -56,6 +79,18 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn normalize(&mut self) -> Result<()> {
+        for rule in &mut self.category_rules {
+            let pattern = rule.pattern.trim();
+            if pattern.is_empty()
+                || pattern.chars().count() > 4000
+                || pattern.chars().any(char::is_control)
+            {
+                return Err(invalid(
+                    "Enter a category rule pattern of 1 to 4,000 characters.",
+                ));
+            }
+            rule.pattern = pattern.to_owned();
+        }
         if self.reminder_time.len() != 5
             || NaiveTime::parse_from_str(&self.reminder_time, "%H:%M").is_err()
         {
@@ -74,6 +109,16 @@ impl Settings {
         if !(1..=180).contains(&self.snooze_minutes) {
             return Err(invalid(
                 "Snooze duration must be between 1 and 180 minutes.",
+            ));
+        }
+        if !(1..=180).contains(&self.task_reminder_minutes) {
+            return Err(invalid(
+                "Task reminder interval must be between 1 and 180 minutes.",
+            ));
+        }
+        if !(1..=180).contains(&self.task_check_minutes) {
+            return Err(invalid(
+                "Task check interval must be between 1 and 180 minutes.",
             ));
         }
         self.working_days.sort_unstable();
