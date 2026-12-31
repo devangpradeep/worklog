@@ -8,18 +8,28 @@ export type EntryKind = 'activity' | 'break'
 export type TrackingAction = { kind: 'startDay' | 'startBreak' } | { kind: 'endDay' | 'endBreak' | 'stopTask'; id: number }
 export type ReviewStatus = 'open' | 'reviewed' | 'needsReview'
 
+export interface CategoryRule {
+  categoryId: number
+  pattern: string
+  matchType: 'startsWith' | 'endsWith' | 'contains'
+  enabled: boolean
+}
+
 export interface Settings {
   minimizeToTray: boolean
   theme: Theme
   timeFormat: TimeFormat
   hideAfterSave: boolean
   defaultCategory: number | null
+  categoryRules: CategoryRule[]
   shortcut: string
   showConfirmation: boolean
   rememberCategory: boolean
   remindersEnabled: boolean
   taskRemindersEnabled: boolean
+  taskReminderMinutes: number
   taskChecksEnabled: boolean
+  taskCheckMinutes: number
   lunchReminderEnabled: boolean
   lunchReminderTime: string
   reminderTime: string

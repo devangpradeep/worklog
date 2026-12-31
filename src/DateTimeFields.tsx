@@ -1,5 +1,6 @@
 import type { TimeFormat } from './api'
 import type { DateTimeInput } from './time'
+import Dropdown from './Dropdown'
 
 interface Props {
   label: 'Start' | 'End'
@@ -21,11 +22,9 @@ export default function DateTimeFields({ label, value, format, onChange, focusTi
           placeholder={format === '12h' ? '9:30' : '14:30'} value={value.time}
           onChange={event => onChange({ ...value, time: event.target.value })} />
       </label>
-      {format === '12h' && <select aria-label={label + ' time AM or PM'} value={value.period}
-        onChange={event => onChange({ ...value, period: event.target.value === 'PM' ? 'PM' : 'AM' })}>
-        <option value="AM">AM</option>
-        <option value="PM">PM</option>
-      </select>}
+      {format === '12h' && <Dropdown label={label + ' time AM or PM'} value={value.period}
+        options={[{ value: 'AM', label: 'AM' }, { value: 'PM', label: 'PM' }]}
+        onChange={period => onChange({ ...value, period })} />}
     </div>
   </div>
 }

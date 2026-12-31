@@ -4,7 +4,6 @@ use std::{
         atomic::{AtomicU32, Ordering},
         Mutex,
     },
-    time::Duration,
 };
 
 use serde::Serialize;
@@ -88,19 +87,29 @@ fn remove(app: &AppHandle, id: u32) {
     }
 }
 
-pub(super) async fn show_prompt(
+pub(super) async fn show_prompt_until(
     app: &AppHandle,
     mut prompt: Prompt,
-    timeout: Duration,
+    expires: impl Future<Output = ()> + Send + 'static,
 ) -> Result<impl Future<Output = Option<String>> + Send + 'static, String> {
-    if prompt.buttons.iter().any(|button| matches!(button.id, "start-task" | "review")) {
+    if prompt
+        .buttons
+        .iter()
+        .any(|button| matches!(button.id, "start-task" | "review"))
+    {
         prompt.buttons.retain(|button| button.id != "default");
     }
     let sound = prompt.sound;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (response, receiver) = oneshot::channel();
-    app.state::<Reminders>().0.lock().map_err(|error| error.to_string())?
-        .push(Pending { card: ReminderCard { id, prompt }, response });
+    app.state::<Reminders>()
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .push(Pending {
+            card: ReminderCard { id, prompt },
+            response,
+        });
     if let Err(error) = refresh(app, true) {
         remove(app, id);
         return Err(error.to_string());
@@ -111,9 +120,14 @@ pub(super) async fn show_prompt(
     }
     let app = app.clone();
     Ok(async move {
-        let action = tokio::time::timeout(timeout, receiver).await.ok()
-            .and_then(Result::ok)
-            .flatten();
+        let action = futures_lite::future::or(
+            async {
+                expires.await;
+                None
+            },
+            async { receiver.await.ok().flatten() },
+        )
+        .await;
         remove(&app, id);
         if let Err(error) = refresh(&app, false) {
             eprintln!("WorkLog could not update the reminders window: {error}");

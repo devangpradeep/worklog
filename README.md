@@ -37,10 +37,10 @@ npm run tauri build -- --bundles deb
 
 Tauri writes the package under `src-tauri/target/release/bundle/deb/`. Build on Ubuntu 24.04 for your target architecture. [Tauri Debian packaging](https://v2.tauri.app/distribute/debian/)
 
-For the 0.2.23 amd64 build, run the following from the repository root. If you are upgrading, choose **Quit WorkLog** from the tray first.
+For the 0.2.25 amd64 build, run the following from the repository root. If you are upgrading, choose **Quit WorkLog** from the tray first.
 
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/WorkLog_0.2.23_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/WorkLog_0.2.25_amd64.deb
 ```
 
 Open **WorkLog** from Applications or run `worklog` in a terminal.
@@ -75,7 +75,9 @@ Quick Capture shows the workday, running tasks, and totals. **Start task** and *
 
 Choose **Open dashboard** at the top of Quick Capture to return to the journal. Your draft is ready to resume when you reopen Quick Capture.
 
-WorkLog suggests a category as you type a new task or activity. For example, `Multi site testing` selects **Testing** and `TMI release` selects **Deployment**. The category shows **(auto)** when it matches the text. With no match, Quick Capture uses your usual category setting. Choose a category or **No category** to override the suggestion for that entry.
+Set up **Automatic category rules** under **Settings → Categories** and save your changes. WorkLog checks rules from top to bottom and uses the first enabled match for an active category. Patterns match literal text regardless of case and can use **Starts with**, **Ends with**, or **Contains**. For example, put **Ends with** `meeting` above **Contains** `testing` and assign each rule a category you use. `Project testing meeting` then matches the first rule.
+
+Rules start empty. With no match, Quick Capture uses your usual default or remembered category. Choose a category or **No category** to override a suggestion for an entry. Deactivating a category pauses its rules until you reactivate it.
 
 To pick up a task you finished today, open **Start task** and choose **Recent tasks → Use task** to fill in its name, category, and reference. Set **Started**, then press **Start task** or **Enter**. From the Quick Capture overview, **Recent tasks → Start again** starts a timer immediately. **By activity** totals the matching time blocks on each day.
 
@@ -83,9 +85,9 @@ When starting a task in Quick Capture, choose **Now**, **15 minutes ago**, or **
 
 Choose **Switch task** below a running task in Quick Capture to select it. If another task is running, you can select it too. Type the next task or choose **Recent tasks → Use task** to fill in the form. Set **Started**, then save to end the selected timers and start the new task at the same time. Unchecked timers keep running. Canceling leaves the timers as they were.
 
-**Task reminders** are enabled by default under **Settings → Reminders**. After five minutes with an open workday and no running task or break, WorkLog asks **What are you working on?** and repeats every five minutes. Select **Start task** or **Take break** from the notification. Checks run every 15 seconds while WorkLog is open, and reminders pause during task timers and breaks.
+**Task reminders** are enabled by default under **Settings → Reminders**. The default interval is 5 minutes. Set **Task reminder interval** to change how long WorkLog waits before asking **What are you working on?**, and how often it repeats. Select **Start task** or **Take break** from the notification. WorkLog checks every 15 seconds while it is open and waits for a full idle interval after a task or break ends.
 
-**Hourly task check** is also enabled by default under **Settings → Reminders**. Each task prompts **Still working on this task?** after one hour. **Keep working** schedules the next check an hour after your confirmation. **Switch task** opens Quick Capture with that timer selected. It ends when you save the switch. A running task prompts again an hour after the last check if you take no action.
+**Running task check** is also enabled by default. Set **Task check interval** to change when each running task prompts **Still working on this task?**. The default is 60 minutes. **Keep working** starts a new reminder interval from your confirmation. **Switch task** opens Quick Capture with that timer selected. The timer ends when you save the switch. If you take no action, WorkLog checks again after the chosen interval. Both interval fields accept 1 to 180 minutes. Changes apply using the existing timer, idle period, or last reminder as the starting point.
 
 **Lunch reminder** defaults to **1:00 PM** in your computer’s local time during an open workday. Change the time or turn it off under **Settings → Reminders**. It appears at most once a day, within five minutes of the scheduled time, and skips breaks that overlap that time. Choose **Take break** in the notification to start your break at that moment.
 
@@ -101,13 +103,13 @@ In the dashboard, **Ctrl+N** opens Quick Capture and **Ctrl+F** focuses journal 
 
 Right-click the WorkLog tray icon to open Quick Capture, the dashboard, or Settings. Configure a global keyboard shortcut under **Settings → Quick Capture** and enable **Launch at login** under **Settings → General**.
 
-Reminders appear in a WorkLog window. Use **Keep working** or **Switch task** for an hourly check, **Start task** or **Take break** for a task reminder, **Take break** for lunch, and **Open Dashboard** or **Snooze** for a daily review.
+Reminders appear in a WorkLog window. Use **Keep working** or **Switch task** for a running task check, **Start task** or **Take break** for a task reminder, **Take break** for lunch, and **Open Dashboard** or **Snooze** for a daily review.
 
 Use a disposable Windows account or VM for the smoke test.
 
 - Install the setup executable. Check the tray, global shortcut, launch at login, and opening Quick Capture from a second launch.
 - Start a task, start and end a break, and open **Send test** under **Settings → Reminders**.
-- Backdate a task by more than an hour and check **Keep working** and **Switch task**. Set the lunch time a few minutes ahead and check **Take break**. Set a daily review reminder for an unreviewed day and check **Snooze** and **Open Dashboard**.
+- Backdate a task by more than the task check interval and check **Keep working** and **Switch task**. Set the lunch time a few minutes ahead and check **Take break**. Set a daily review reminder for an unreviewed day and check **Snooze** and **Open Dashboard**.
 - Use the Data settings to back up, export, and restore the test journal.
 
 ## Journal data

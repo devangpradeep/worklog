@@ -53,6 +53,16 @@ impl Store {
         settings.normalize()?;
         let tx = self.conn.transaction()?;
         check_category(&tx, settings.default_category, None)?;
+        for rule in &settings.category_rules {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1)",
+                [rule.category_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(invalid("Choose an existing category for every rule."));
+            }
+        }
         write_setting(&tx, "preferences", &settings)?;
         tx.commit()?;
         Ok(settings)

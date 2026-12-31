@@ -1,8 +1,9 @@
-use std::time::Duration;
+use std::{collections::HashMap, future::Future, time::Duration};
 
 use chrono::{Local, Utc};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{async_runtime::JoinHandle, AppHandle, Manager};
+use tokio::sync::oneshot;
 use worklog_core::{
     LunchReminder, Reminder, TaskCheckAction, TaskCheckReminder, TaskReminder, TrackingAction,
 };
@@ -15,9 +16,9 @@ mod linux;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
-use linux::show_prompt;
+use linux::show_prompt_until;
 #[cfg(windows)]
-use windows::show_prompt;
+use windows::show_prompt_until;
 
 #[derive(Clone, Serialize)]
 struct ReminderButton {
@@ -53,9 +54,87 @@ impl Prompt {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TrackingPrompt {
+    Idle,
+    Task(i64),
+}
+
+type PendingPrompts = HashMap<TrackingPrompt, (oneshot::Sender<()>, JoinHandle<()>)>;
+
+fn show_tracking_prompt<F>(
+    pending: &mut PendingPrompts,
+    key: TrackingPrompt,
+    deliver: impl FnOnce(oneshot::Receiver<()>) -> F + Send + 'static,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let previous = pending.remove(&key);
+    let (cancel, cancelled) = oneshot::channel();
+    let worker = tauri::async_runtime::spawn(async move {
+        if let Some((cancel, worker)) = previous {
+            let _ = cancel.send(());
+            let _ = worker.await;
+        }
+        deliver(cancelled).await;
+    });
+    pending.insert(key, (cancel, worker));
+}
+
+async fn tracking_prompt_expiry(
+    app: AppHandle,
+    key: TrackingPrompt,
+    sent_at: i64,
+    mut cancelled: oneshot::Receiver<()>,
+) {
+    loop {
+        let minutes = app.state::<Desktop>().db().ok().and_then(|db| {
+            let settings = db.settings().ok()?;
+            let tracking = db.tracking_state().ok()?;
+            match key {
+                TrackingPrompt::Idle => (settings.task_reminders_enabled
+                    && tracking.session.is_some()
+                    && tracking.tasks.is_empty()
+                    && tracking.active_break.is_none())
+                .then_some(settings.task_reminder_minutes),
+                TrackingPrompt::Task(id) => (settings.task_checks_enabled
+                    && tracking.tasks.iter().any(|task| task.id == id))
+                .then_some(settings.task_check_minutes),
+            }
+        });
+        let Some(minutes) = minutes else { return };
+        let remaining = sent_at + i64::from(minutes) * 60_000 - Utc::now().timestamp_millis();
+        if remaining <= 0
+            || tokio::time::timeout(
+                Duration::from_millis(remaining.min(1000) as u64),
+                &mut cancelled,
+            )
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+async fn show_prompt(
+    app: &AppHandle,
+    prompt: Prompt,
+    timeout: Duration,
+) -> Result<impl Future<Output = Option<String>> + Send + 'static, String> {
+    show_prompt_until(
+        app,
+        prompt,
+        async move { tokio::time::sleep(timeout).await },
+    )
+    .await
+}
+
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut pending = PendingPrompts::new();
         loop {
+            pending.retain(|_, (_, worker)| !worker.inner().is_finished());
             let result = app.state::<Desktop>().db().and_then(|mut db| {
                 db.claim_reminder(Local::now())
                     .map_err(|error| error.to_string())
@@ -95,15 +174,21 @@ pub fn start(app: AppHandle) {
             match result {
                 Ok(Some(reminder)) => {
                     let handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) = deliver_task_reminder(&handle, &reminder).await {
-                            eprintln!("WorkLog could not deliver the task reminder: {error}");
-                            let _ = handle.state::<Desktop>().db().and_then(|mut db| {
-                                db.retry_task_reminder(&reminder)
-                                    .map_err(|error| error.to_string())
-                            });
-                        }
-                    });
+                    show_tracking_prompt(
+                        &mut pending,
+                        TrackingPrompt::Idle,
+                        move |cancelled| async move {
+                            if let Err(error) =
+                                deliver_task_reminder(&handle, &reminder, cancelled).await
+                            {
+                                eprintln!("WorkLog could not deliver the task reminder: {error}");
+                                let _ = handle.state::<Desktop>().db().and_then(|mut db| {
+                                    db.retry_task_reminder(&reminder)
+                                        .map_err(|error| error.to_string())
+                                });
+                            }
+                        },
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => eprintln!("WorkLog could not check task reminders: {error}"),
@@ -116,10 +201,13 @@ pub fn start(app: AppHandle) {
                 Ok(reminders) => {
                     for reminder in reminders {
                         let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(error) = deliver_task_check(&handle, &reminder).await {
+                        let key = TrackingPrompt::Task(reminder.task.id);
+                        show_tracking_prompt(&mut pending, key, move |cancelled| async move {
+                            if let Err(error) =
+                                deliver_task_check(&handle, &reminder, cancelled).await
+                            {
                                 eprintln!(
-                                    "WorkLog could not deliver the hourly task check: {error}"
+                                    "WorkLog could not deliver the running task check: {error}"
                                 );
                                 let _ = handle.state::<Desktop>().db().and_then(|mut db| {
                                     db.retry_task_check(&reminder)
@@ -175,18 +263,29 @@ async fn deliver_lunch_reminder(app: &AppHandle, reminder: &LunchReminder) -> Re
     Ok(())
 }
 
-async fn deliver_task_check(app: &AppHandle, reminder: &TaskCheckReminder) -> Result<(), String> {
+async fn deliver_task_check(
+    app: &AppHandle,
+    reminder: &TaskCheckReminder,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<(), String> {
     let prompt = Prompt::new(
         "Still working on this task?",
-        format!("{}\nThis timer has been running for at least an hour. Choose Switch task to set when your next task started.", reminder.task.description),
+        format!(
+            "{}\nChoose Switch task to set when your next task started.",
+            reminder.task.description
+        ),
         reminder.sound,
     )
     .button("default", "Open WorkLog")
     .button("keep-working", "Keep working")
     .button("switch-task", "Switch task");
-    let response = show_prompt(app, prompt, Duration::from_secs(60 * 60))
-        .await?
-        .await;
+    let expires = tracking_prompt_expiry(
+        app.clone(),
+        TrackingPrompt::Task(reminder.task.id),
+        reminder.sent_at,
+        cancelled,
+    );
+    let response = show_prompt_until(app, prompt, expires).await?.await;
     let action = match response.as_deref() {
         Some("default") => {
             desktop::show_capture(app);
@@ -205,12 +304,16 @@ async fn deliver_task_check(app: &AppHandle, reminder: &TaskCheckReminder) -> Re
             desktop::show_switch_capture(app, reminder.task.id);
         }
         Ok(_) => {}
-        Err(error) => eprintln!("WorkLog could not handle the hourly task check: {error}"),
+        Err(error) => eprintln!("WorkLog could not handle the running task check: {error}"),
     }
     Ok(())
 }
 
-async fn deliver_task_reminder(app: &AppHandle, reminder: &TaskReminder) -> Result<(), String> {
+async fn deliver_task_reminder(
+    app: &AppHandle,
+    reminder: &TaskReminder,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<(), String> {
     let prompt = Prompt::new(
         "What are you working on?",
         "Your workday is open and no task is running. Start a task or take a break.",
@@ -219,9 +322,13 @@ async fn deliver_task_reminder(app: &AppHandle, reminder: &TaskReminder) -> Resu
     .button("default", "Start task")
     .button("start-task", "Start task")
     .button("take-break", "Take break");
-    let response = show_prompt(app, prompt, Duration::from_secs(5 * 60))
-        .await?
-        .await;
+    let expires = tracking_prompt_expiry(
+        app.clone(),
+        TrackingPrompt::Idle,
+        reminder.sent_at,
+        cancelled,
+    );
+    let response = show_prompt_until(app, prompt, expires).await?.await;
     let Some(action) = response.as_deref() else {
         return Ok(());
     };

@@ -3,7 +3,9 @@ import {
 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, type Category, type Settings, type Snapshot, type Transfer } from './api'
-import { CategoryOptions, ErrorNotice, Modal, SuccessNotice } from './ui'
+import { categoryOptions, ErrorNotice, Modal, SuccessNotice } from './ui'
+import CategoryRules from './CategoryRules'
+import Dropdown from './Dropdown'
 
 const sections = ['General', 'Quick Capture', 'Reminders', 'References', 'Categories', 'Data'] as const
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
@@ -107,14 +109,18 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
             <Toggle label="Minimize to tray" checked={settings.minimizeToTray} onChange={value => update('minimizeToTray', value)} />
           </SettingRow>
           <SettingRow title="Appearance">
-            <select aria-label="Appearance" value={settings.theme} onChange={event => update('theme', event.target.value as Settings['theme'])}>
-              <option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option>
-            </select>
+            <Dropdown label="Appearance" value={settings.theme}
+              options={[
+                { value: 'system', label: 'Follow system' },
+                { value: 'light', label: 'Light' },
+                { value: 'dark', label: 'Dark' },
+              ]}
+              onChange={theme => update('theme', theme)} />
           </SettingRow>
           <SettingRow title="Time format">
-            <select aria-label="Time format" value={settings.timeFormat} onChange={event => update('timeFormat', event.target.value as Settings['timeFormat'])}>
-              <option value="24h">24-hour</option><option value="12h">12-hour</option>
-            </select>
+            <Dropdown label="Time format" value={settings.timeFormat}
+              options={[{ value: '24h', label: '24-hour' }, { value: '12h', label: '12-hour' }]}
+              onChange={timeFormat => update('timeFormat', timeFormat)} />
           </SettingRow>
           <SettingRow title="Quit WorkLog" detail="Close both windows and stop background reminders.">
             <button type="button" className="button secondary" onClick={() => setQuit(true)} disabled={!!busy}><Power size={15} /> Quit WorkLog</button>
@@ -129,10 +135,9 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
             <Toggle label="Confirm when a task starts" checked={settings.showConfirmation} onChange={value => update('showConfirmation', value)} />
           </SettingRow>
           <SettingRow title="Default category">
-            <select aria-label="Default category" value={defaultCategory ?? ''} onChange={event => update('defaultCategory', event.target.value ? Number(event.target.value) : null)}>
-              <option value="">No category</option>
-              <CategoryOptions categories={snapshot.categories} />
-            </select>
+            <Dropdown label="Default category" value={defaultCategory ?? ''}
+              options={[{ value: '', label: 'No category' }, ...categoryOptions(snapshot.categories)]}
+              onChange={category => update('defaultCategory', category === '' ? null : category)} />
           </SettingRow>
           <SettingRow title="Remember last category" detail="Start with the category used for the last task started in Quick Capture.">
             <Toggle label="Remember last category" checked={settings.rememberCategory} onChange={value => update('rememberCategory', value)} />
@@ -150,11 +155,19 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
         </>}
 
         {section === 'Reminders' && <>
-          <SettingRow title="Task reminders" detail="Remind every 5 minutes while your workday is open with no task running. Reminders pause during breaks.">
+          <SettingRow title="Task reminders" detail="Ask what you’re working on during an open workday with no task running. Reminders pause during breaks.">
             <Toggle label="Task reminders" checked={settings.taskRemindersEnabled} onChange={value => update('taskRemindersEnabled', value)} />
           </SettingRow>
-          <SettingRow title="Hourly task check" detail="Ask whether you’re still working on each task after an hour. Keep working to check again in an hour, or switch to your next task.">
-            <Toggle label="Hourly task check" checked={settings.taskChecksEnabled} onChange={value => update('taskChecksEnabled', value)} />
+          <SettingRow title="Task reminder interval" detail={`Wait ${minuteDuration(settings.taskReminderMinutes)} before the first reminder and between repeats.`}>
+            <MinuteInterval label="Task reminder interval" value={settings.taskReminderMinutes}
+              onChange={value => update('taskReminderMinutes', value)} />
+          </SettingRow>
+          <SettingRow title="Running task check" detail="Ask whether you’re still working on each running task. Choose Keep working or Switch task.">
+            <Toggle label="Running task check" checked={settings.taskChecksEnabled} onChange={value => update('taskChecksEnabled', value)} />
+          </SettingRow>
+          <SettingRow title="Task check interval" detail={`Check after ${minuteDuration(settings.taskCheckMinutes)} from when a task starts, the last check, or choosing Keep working.`}>
+            <MinuteInterval label="Task check interval" value={settings.taskCheckMinutes}
+              onChange={value => update('taskCheckMinutes', value)} />
           </SettingRow>
           <SettingRow title="Lunch reminder" detail="Get a reminder to take a break during an open workday.">
             <Toggle label="Lunch reminder" checked={settings.lunchReminderEnabled} onChange={value => update('lunchReminderEnabled', value)} />
@@ -225,6 +238,8 @@ export default function SettingsScreen({ snapshot, onSaved }: Props) {
           </div>
           <button type="button" className="button secondary settings-add-category" disabled={!!busy}
             onClick={() => setCategory('new')}><Plus size={16} /> Add category</button>
+          <CategoryRules categories={snapshot.categories} rules={settings.categoryRules} disabled={!!busy}
+            onChange={rules => update('categoryRules', rules)} />
         </>}
 
         {section === 'Data' && <>
@@ -278,6 +293,19 @@ function SettingRow({ title, detail, children }: { title: string; detail?: strin
 function Toggle({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
   return <label className="toggle"><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled}
     onChange={event => onChange(event.target.checked)} /><span aria-hidden="true" /></label>
+}
+
+function minuteDuration(minutes: number) {
+  return Number.isInteger(minutes) && minutes >= 1 && minutes <= 180
+    ? `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+    : 'the selected interval'
+}
+
+function MinuteInterval({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+  return <label className="inline-field">
+    <input type="number" min={1} max={180} step={1} required aria-label={`${label} in minutes`}
+      value={value || ''} onChange={event => onChange(Number(event.target.value))} /> minutes
+  </label>
 }
 
 function CategoryEditor({ category, onDismiss, onSaved }: { category?: Category; onDismiss: () => void; onSaved: () => void }) {
